@@ -1,6 +1,6 @@
-use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
+use std::{collections::VecDeque, rc::Rc};
 
 use address::{find_more_addresses, Address};
 use serde::de::DeserializeOwned;
@@ -24,11 +24,11 @@ macro_rules! step {
 #[macro_export]
 macro_rules! query {
     ($($a:expr $(,)?)+) => {{
-        let mut the_query = $crate::Query::default();
+        let mut steps = Vec::new();
         $(
-            the_query.steps.push($crate::step!($a));
+            steps.push($crate::step!($a));
         )+
-        the_query
+        Query::from(steps)
     }};
 }
 
@@ -92,17 +92,22 @@ macro_rules! missing {
 
 #[derive(Clone, Debug, Default)]
 pub struct Query {
-    pub steps: Vec<Step>,
+    // TODO: Can this be a slice? Would it need to borrow from somewhere?
+    steps: Rc<Vec<Step>>,
+    index: usize,
 }
 
 impl Query {
     fn take_step(&self) -> Option<(Step, Query)> {
-        if self.steps.is_empty() {
-            return None;
-        };
-        let mut others = self.steps.clone();
-        let next = others.remove(0);
-        Some((next, Query { steps: others }))
+        self.steps.get(self.index).cloned().map(|next| {
+            (
+                next,
+                Query {
+                    steps: Rc::clone(&self.steps),
+                    index: self.index + 1,
+                },
+            )
+        })
     }
 }
 
@@ -130,13 +135,19 @@ impl std::fmt::Display for Step {
 impl<S: Into<Step>> From<S> for Query {
     fn from(value: S) -> Self {
         let step = value.into();
-        Query { steps: vec![step] }
+        Query {
+            steps: Rc::new(vec![step]),
+            index: 0,
+        }
     }
 }
 
 impl From<Vec<Step>> for Query {
     fn from(steps: Vec<Step>) -> Self {
-        Query { steps }
+        Query {
+            steps: Rc::new(steps),
+            index: 0,
+        }
     }
 }
 
@@ -369,9 +380,10 @@ pub struct ManyMutResults<'input> {
 }
 
 impl<'input> gat_lending_iterator::LendingIterator for ManyMutResults<'input> {
-    type Item<'a> = (Context, &'a mut Value)
-        where
-            Self: 'a;
+    type Item<'a>
+        = (Context, &'a mut Value)
+    where
+        Self: 'a;
 
     fn next(&mut self) -> Option<Self::Item<'_>> {
         while let Some(path_to_explore) = self.candidates.pop_front() {
