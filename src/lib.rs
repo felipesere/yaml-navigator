@@ -24,10 +24,10 @@ macro_rules! step {
 #[macro_export]
 macro_rules! query {
     ($($a:expr $(,)?)+) => {{
-        let mut steps = Vec::new();
-        $(
-            steps.push($crate::step!($a));
-        )+
+
+        let steps: Vec<$crate::Step> = vec![
+            $($crate::step!($a),)+
+        ];
         Query::from(steps)
     }};
 }
@@ -72,10 +72,9 @@ macro_rules! or {
 macro_rules! branch {
     ($($a:expr $(,)?)+) => {{
         #[allow(clippy::vec_init_then_push)]
-        let mut arms: Vec<$crate::Query> = Vec::new();
-        $(
-            arms.push($a.into());
-        )+
+        let arms: Vec<$crate::Query> = vec![
+            $($a.into(),)+
+        ];
         $crate::Step::Branch(arms)
     }};
 }
