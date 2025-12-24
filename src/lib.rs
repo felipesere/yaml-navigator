@@ -110,19 +110,99 @@ impl Query {
     }
 }
 
+/// TODO: There is no query Step that matches on a Value other than `Filter`
+/// TODO: Consider if its worth it marking some nodes as "terminal", meaning there
+/// can't be any steps after it?
+/// Steps that can be taken in a query
 #[derive(Clone)]
 pub enum Step {
+    /// Having a recursive step changes the search mode to recursive
+    /// For example the sequence of steps [Field("a"), Recursive, Field("b")]
+    /// means that after matching field "a", any field "b" at any depth is a match.
     Recursive,
+
+    /// A field step simply matches on a field of a mapping. If the current object is anything else
+    /// the search fails
     Field(String),
+
+    /// An And field will match if all the sub-queries match.
+    /// Importantly, the subqueries won't change the object that the query currently
+    /// Executues on.
+    ///
+    /// Example:  [Field("start"), Field("a"), And([Field("b"), Field("c")]), Field("z")]
+    /// will match a YAML object like this and yield the node `z`:
+    /// ```yaml
+    /// start:
+    ///   a:
+    ///    z: some-value
+    ///   b: 1
+    ///   c: 2
+    /// ```
+    ///
+    /// Example:  [Field("start"), Field("aaa"), And([Field("b"), Field("c")]))]
+    /// will match a YAML object like this and yield the node `a` because `And(...)` does not
+    /// change what item is yielded:
+    /// ```yaml
+    /// start:
+    ///   a:
+    ///    z: some-value
+    ///   b: 1
+    ///   c: 2
+    /// ```
     And(Vec<Query>),
+
+    /// An Or field will match if any of the sub-queries match.
+    /// Importantly, the subqueries won't change the object that the query currently
+    /// Executues on.
+    ///
+    /// Example:  [Field("start"), Field("a"), Or([Field("b"), Field("c")]), Field("z")]
+    /// will match either of these YAML object like this and yield the node `z`:
+    /// ```yaml
+    /// start:
+    ///   a:
+    ///    z: some-value
+    ///   c: 2
+    /// ```
+    ///
+    /// ```yaml
+    /// start:
+    ///   a:
+    ///    z: some-value
+    ///   c: 2
+    /// ```
+    ///
+    /// Example:  [Field("start"), Field("a"), Or([Field("b"), Field("c")]))]
+    /// will match a YAML object like this and yield the node `a` because `Or(...)` does not
+    /// change what item is yielded:
+    /// ```yaml
+    /// start:
+    ///   a:
+    ///    z: some-value
+    ///   c: 2
+    /// ```
     Or(Vec<Query>),
+
+    /// A `Branch` step will yield whatever the remaining queries yield.
+    ///
+    /// Example: the steps [Field("start"), Brnach([Field("a")], [Field("b"), Field("c)")])]
+    /// will yield "a: 12" and "c: other""
+    /// ```yaml
+    /// start:
+    ///   a: 12
+    ///   b:
+    ///     c: other
+    /// ```
     Branch(Vec<Query>),
     At(usize),
     All,
     Filter(String, Arc<dyn Fn(&serde_yaml::Value) -> bool>),
+    /// TODO: Replace `SubQuery` with `And(Vec<Query>)` with a single entry
     SubQuery(String, Query),
     Range(Range<usize>),
-    Missing { parent: String, sub_query: Query },
+    Missing {
+        parent: String,
+        sub_query: Query,
+    },
 }
 
 impl std::fmt::Display for Step {
@@ -250,9 +330,12 @@ impl std::fmt::Debug for Step {
     }
 }
 
+/// A possible hit that warrants further investigation.
 #[derive(Debug)]
 pub(crate) struct Candidate {
+    /// Where the match started. Deliberatly not an address to not borrow from serde_yaml::Value
     pub(crate) starting_point: Address,
+    /// The remaining steps of the query
     pub(crate) remaining_query: Query,
     pub(crate) search_kind: SearchKind,
 }
