@@ -91,8 +91,7 @@ macro_rules! missing {
 
 #[derive(Clone, Debug, Default)]
 pub struct Query {
-    // TODO: Can this be a slice? Would it need to borrow from somewhere?
-    steps: Rc<Vec<Step>>,
+    steps: Rc<[Step]>,
     index: usize,
 }
 
@@ -215,7 +214,7 @@ impl<S: Into<Step>> From<S> for Query {
     fn from(value: S) -> Self {
         let step = value.into();
         Query {
-            steps: Rc::new(vec![step]),
+            steps: Rc::from(vec![step]),
             index: 0,
         }
     }
@@ -224,7 +223,7 @@ impl<S: Into<Step>> From<S> for Query {
 impl From<Vec<Step>> for Query {
     fn from(steps: Vec<Step>) -> Self {
         Query {
-            steps: Rc::new(steps),
+            steps: Rc::from(steps),
             index: 0,
         }
     }
@@ -232,18 +231,17 @@ impl From<Vec<Step>> for Query {
 
 impl From<String> for Step {
     fn from(value: String) -> Self {
-        match value.as_str() {
-            "*" => Step::All,
-            "..." => Step::Recursive,
-            _ => Step::Field(value),
-        }
+        Step::from(value.as_str())
     }
 }
 
 impl From<&str> for Step {
     fn from(value: &str) -> Self {
-        let val = value.to_string();
-        Step::from(val)
+        match value {
+            "*" => Step::All,
+            "..." => Step::Recursive,
+            _ => Step::Field(value.to_string()),
+        }
     }
 }
 
