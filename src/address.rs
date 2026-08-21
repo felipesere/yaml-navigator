@@ -322,8 +322,7 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 tracing::debug!("{parent} not found in current node");
                 FindAddresses::nothing()
             }
-            (Step::And(sub_queries), val @ Value::Mapping(_)) => {
-                let value = val;
+            (Step::And(sub_queries), value) => {
                 let all_match = sub_queries
                     .iter()
                     .all(|q| !matching_addresses(value, q.clone()).is_empty());
@@ -341,8 +340,7 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                     )
                 }
             }
-            (Step::Or(sub_queries), val @ Value::Mapping(_)) => {
-                let value = val;
+            (Step::Or(sub_queries), value) => {
                 let any_match = sub_queries
                     .iter()
                     .any(|q| !matching_addresses(value, q.clone()).is_empty());
@@ -360,7 +358,7 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                     )
                 }
             }
-            (Step::Branch(sub_queries), value @ Value::Mapping(_)) => {
+            (Step::Branch(sub_queries), value) => {
                 let mut additional_paths = Vec::new();
                 for sub_query in sub_queries {
                     for relative_address in matching_addresses(value, sub_query) {

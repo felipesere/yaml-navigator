@@ -826,6 +826,50 @@ mod tests {
     }
 
     #[test]
+    fn and_or_and_branch_work_on_sequences_too() {
+        let raw = indoc! {r#"
+            people:
+                - name: Felipe
+                - name: Charlotte
+            "#};
+        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+
+        // `branch` collects the addresses of both arms and carries on from each
+        let both_people = query!["people", branch![query![0], query![1]], "name"];
+
+        let names: Vec<_> = navigate_iter(&yaml, both_people)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+        assert_eq!(names, vec![".people[0].name", ".people[1].name"]);
+
+        // `and` needs every arm to match the sequence
+        let at_least_two_named = query![
+            "people",
+            and![query![0, "name"], query![1, "name"]],
+            0,
+            "name"
+        ];
+
+        let names: Vec<_> = navigate_iter(&yaml, at_least_two_named)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+        assert_eq!(names, vec![".people[0].name"]);
+
+        // `or` is happy with the second arm, even though there is no 5th person
+        let any_of_the_two_named = query![
+            "people",
+            or![query![5, "name"], query![1, "name"]],
+            1,
+            "name"
+        ];
+
+        let names: Vec<_> = navigate_iter(&yaml, any_of_the_two_named)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+        assert_eq!(names, vec![".people[1].name"]);
+    }
+
+    #[test]
     fn has_checks_a_subtree_without_moving_the_cursor() {
         let raw = indoc! {r#"
             people:
