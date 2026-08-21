@@ -753,6 +753,35 @@ mod tests {
     }
 
     #[test]
+    fn filter_on_sequence_skips_entries_without_the_field() {
+        let raw = indoc! {r#"
+            people:
+                - name: Felipe
+                - surname: Fereday
+                - name: Charlotte
+            "#};
+        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+
+        let charlotte = query![
+            "people",
+            r#where!("name" => |name: String| name == "Charlotte"),
+            "name"
+        ];
+
+        let found: Vec<_> = navigate_iter(&yaml, charlotte)
+            .map(|(ctx, val)| (ctx.path.as_jq(), val))
+            .collect();
+
+        assert_eq!(
+            found,
+            vec![(
+                ".people[2].name".to_string(),
+                &Value::String("Charlotte".into())
+            )]
+        );
+    }
+
+    #[test]
     fn sub_query_for_filter() {
         let raw = indoc! {r#"
             people:

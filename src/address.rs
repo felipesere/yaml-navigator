@@ -243,7 +243,7 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                         val
                     } else {
                         let Some(value) = val.get(&field) else {
-                            break 'match_block FindAddresses::nothing();
+                            continue;
                         };
                         value
                     };
