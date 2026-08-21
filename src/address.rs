@@ -226,9 +226,11 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 if field != "." || !predicate(s) {
                     FindAddresses::nothing()
                 } else {
+                    // a filter is only a predicate, it does not move us anywhere,
+                    // and there is nowhere to go from a string anyway
                     find_more_addresses(
                         Candidate {
-                            starting_point: current_address.extend(&field),
+                            starting_point: current_address.clone(),
                             remaining_query,
                             search_kind: crate::SearchKind::default(),
                         },

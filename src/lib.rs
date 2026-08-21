@@ -826,6 +826,38 @@ mod tests {
     }
 
     #[test]
+    fn filtering_the_current_node_does_not_show_up_in_the_path() {
+        let raw = indoc! {r#"
+            people:
+                - name: Felipe
+                  hobbies:
+                    - tennis
+                    - computer
+            "#};
+        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+
+        let tennis = query![
+            "people",
+            "*",
+            "hobbies",
+            "*",
+            r#where!("." => |hobby: String| hobby == "tennis")
+        ];
+
+        let tennis: Vec<_> = navigate_iter(&yaml, tennis)
+            .map(|(ctx, val)| (ctx.path.as_jq(), val))
+            .collect();
+
+        assert_eq!(
+            tennis,
+            vec![(
+                ".people[0].hobbies[0]".to_string(),
+                &Value::String("tennis".into())
+            )]
+        );
+    }
+
+    #[test]
     fn and_or_and_branch_work_on_sequences_too() {
         let raw = indoc! {r#"
             people:
