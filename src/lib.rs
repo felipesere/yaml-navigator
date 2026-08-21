@@ -432,7 +432,6 @@ fn get_mut<'a>(node: &'a mut Value, adr: &Address) -> Option<&'a mut Value> {
     for fragment in &adr.0 {
         let actual_node = current_node?;
         match fragment {
-            LocationFragment::Field(f) if f == "." => current_node = Some(actual_node),
             LocationFragment::Field(f) => current_node = actual_node.get_mut(f),
             LocationFragment::Index(i) => current_node = actual_node.get_mut(i),
         }
@@ -446,7 +445,6 @@ fn get<'a>(node: &'a Value, adr: &Address) -> Option<&'a Value> {
     for fragment in &adr.0 {
         let actual_node = current_node?;
         match fragment {
-            LocationFragment::Field(f) if f == "." => current_node = Some(actual_node),
             LocationFragment::Field(f) => current_node = actual_node.get(f),
             LocationFragment::Index(i) => current_node = actual_node.get(i),
         }
@@ -823,6 +821,34 @@ mod tests {
 
         let felipe: Vec<_> = navigate_iter(&yaml, finds_address).collect();
         assert_eq!(felipe.len(), 1);
+    }
+
+    #[test]
+    fn a_key_that_is_literally_a_dot_is_just_a_key() {
+        let raw = indoc! {r#"
+            weird:
+              ".": value
+            "#};
+        let mut yaml: Value = serde_yaml::from_str(raw).unwrap();
+
+        let dot_key = query!["weird", "."];
+
+        let found: Vec<_> = navigate_iter(&yaml, dot_key.clone())
+            .map(|(_ctx, val)| val)
+            .collect();
+        assert_eq!(found, vec![&Value::String("value".into())]);
+
+        {
+            let mut iter = navigate_iter_mut(&mut yaml, dot_key.clone());
+            while let Some((_ctx, val)) = iter.next() {
+                *val = Value::from("changed");
+            }
+        }
+
+        let after: Vec<_> = navigate_iter(&yaml, dot_key)
+            .map(|(_ctx, val)| val)
+            .collect();
+        assert_eq!(after, vec![&Value::String("changed".into())]);
     }
 
     #[test]
