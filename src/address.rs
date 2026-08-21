@@ -222,12 +222,17 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 }
                 FindAddresses::branching(additional_paths)
             }
-            (Step::Filter(field, predicate), s @ Value::String(_)) => {
-                if field != "." || !predicate(s) {
+            // a scalar has no fields, so the only thing a filter can
+            // ask about is the scalar itself, spelled "."
+            (
+                Step::Filter(field, predicate),
+                scalar @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)),
+            ) => {
+                if field != "." || !predicate(scalar) {
                     FindAddresses::nothing()
                 } else {
                     // a filter is only a predicate, it does not move us anywhere,
-                    // and there is nowhere to go from a string anyway
+                    // and there is nowhere to go from a scalar anyway
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.clone(),

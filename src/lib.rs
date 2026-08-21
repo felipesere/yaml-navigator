@@ -852,6 +852,38 @@ mod tests {
     }
 
     #[test]
+    fn filtering_scalars_that_are_not_strings() {
+        let raw = indoc! {r#"
+            ports:
+                - 80
+                - 443
+            flags:
+                - true
+                - false
+            nothing:
+            "#};
+        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+
+        let https = query!["ports", "*", r#where!("." => |port: u32| port == 443)];
+        let https: Vec<_> = navigate_iter(&yaml, https)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+        assert_eq!(https, vec![".ports[1]"]);
+
+        let enabled = query!["flags", "*", r#where!("." => |flag: bool| flag)];
+        let enabled: Vec<_> = navigate_iter(&yaml, enabled)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+        assert_eq!(enabled, vec![".flags[0]"]);
+
+        let empty = query!["nothing", r#where!("." => |v: Option<u32>| v.is_none())];
+        let empty: Vec<_> = navigate_iter(&yaml, empty)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+        assert_eq!(empty, vec![".nothing"]);
+    }
+
+    #[test]
     fn filtering_the_current_node_does_not_show_up_in_the_path() {
         let raw = indoc! {r#"
             people:

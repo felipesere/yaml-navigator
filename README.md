@@ -3,4 +3,217 @@
 The goal of this library is to have a `jq`-like approach to extracting data out of a `serde_yaml::Mapping`.
 The syntax is more minimal and focused in extracting values, not producing any new ones.
 
-## 
+A query is a list of steps. Some steps **move** the cursor (a field name, an index, `"*"`),
+others only **ask a question** and leave the cursor where it is (`where!`, `has!`, `and!`, `or!`).
+You compose them with the `query!` macro and run them with `navigate_iter`.
+
+```rust
+use yaml_navigator::{navigate_iter, query};
+
+let yaml: serde_yaml::Value = serde_yaml::from_str(input).unwrap();
+
+for (ctx, value) in navigate_iter(&yaml, query!["metadata", "name"]) {
+    println!("{} = {value:?}", ctx.path.as_jq());   // .metadata.name = String("web")
+}
+```
+
+Every example below runs against this document:
+
+```yaml
+kind: Deployment
+metadata:
+  name: web
+  labels:
+    app: web
+spec:
+  replicas: 3
+  template:
+    metadata:
+      labels:
+        app: web
+      annotations:
+        checksum: abc123
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.25
+          ports:
+            - 80
+            - 443
+        - name: sidecar
+          image: envoy:1.29
+```
+
+## Steps that move the cursor
+
+### Fields
+
+Bare strings are field names.
+
+```rust
+query!["metadata", "name"]
+// .metadata.name
+```
+
+### Indices, ranges and `*`
+
+Numbers index into a sequence, ranges pick a slice of one, and `"*"` visits every entry.
+
+```rust
+query!["spec", "template", "spec", "containers", 0, "name"]
+// .spec.template.spec.containers[0].name
+
+query!["spec", "template", "spec", "containers", "*", "name"]
+// .spec.template.spec.containers[0].name
+// .spec.template.spec.containers[1].name
+
+query!["spec", "template", "spec", "containers", 0, "ports", 0..2]
+// .spec.template.spec.containers[0].ports[0]
+// .spec.template.spec.containers[0].ports[1]
+```
+
+### Recursive descent
+
+`"..."` matches the rest of the query at any depth.
+
+```rust
+query!["...", "labels"]
+// .metadata.labels
+// .spec.template.metadata.labels
+```
+
+### Branching
+
+`branch!` follows several routes from the same node and carries on down each of them.
+
+```rust
+query!["spec", "template", "metadata", branch!["labels", "annotations"]]
+// .spec.template.metadata.labels
+// .spec.template.metadata.annotations
+```
+
+It works on sequences too, so you can fan out over specific indices:
+
+```rust
+query!["spec", "template", "spec", "containers", branch![query![0], query![1]], "name"]
+```
+
+## Steps that ask a question
+
+These test the current node and, if it passes, leave the cursor exactly where it was — so
+you carry on with whatever step you actually wanted next.
+
+### `where!` — test a value with a closure
+
+The closure takes any `serde::Deserialize` type; if the value at that field will not
+deserialize into it, the entry simply does not match.
+
+Against a **mapping**, it tests one field and stays on the mapping:
+
+```rust
+query!["metadata", r#where!("name" => |name: String| name == "web"), "labels"]
+// .metadata.labels
+```
+
+Against a **sequence**, `where!` walks the entries itself and keeps the ones that pass,
+so you do not need a `"*"` in front of it:
+
+```rust
+query!["spec", "template", "spec", "containers",
+       r#where!("name" => |name: String| name == "sidecar"),
+       "image"]
+// .spec.template.spec.containers[1].image = String("envoy:1.29")
+```
+
+Writing the `"*"` anyway gives the same answer by a different route — `"*"` puts you on each
+container in turn, and the filter then tests that mapping. Both are fine; the shorter one
+reads better in a long query.
+
+```rust
+query!["spec", "template", "spec", "containers", "*",
+       r#where!("name" => |name: String| name == "sidecar"),
+       "image"]
+// .spec.template.spec.containers[1].image = String("envoy:1.29")
+```
+
+Use `"."` as the field name to test the entries themselves rather than a field of them:
+
+```rust
+query!["spec", "template", "spec", "containers", 0, "ports",
+       r#where!("." => |port: u32| port == 443)]
+// .spec.template.spec.containers[0].ports[1] = Number(443)
+```
+
+`where!` is exported as `r#where!`, since `where` is a Rust keyword.
+
+### `has!` — test that a subtree exists
+
+`has!` takes a whole query and asks whether it matches anything below the current node.
+The cursor does not move, so the next step continues from where you were.
+
+```rust
+query!["spec", "template", "spec", "containers", "*", has!["ports"], "name"]
+// .spec.template.spec.containers[0].name = String("web")   (the sidecar has no ports)
+```
+
+The argument is a query, so the question can be as deep as you like:
+
+```rust
+let on_nginx = query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+
+query!["spec", "template", "spec", "containers", "*", has![on_nginx], "name"]
+```
+
+### `and!` and `or!` — combine questions
+
+Both take a list of queries rooted at the current node, and neither moves the cursor.
+
+```rust
+query!["spec", "template", "spec", "containers", "*",
+       and![query!["ports"], query!["image"]],
+       "name"]
+// .spec.template.spec.containers[0].name
+
+query!["spec", "template", "spec", "containers", "*",
+       or![query!["ports"], query!["command"]],
+       "name"]
+// .spec.template.spec.containers[0].name
+```
+
+### `missing!` — negative lookup
+
+`missing!` finds a named child that does *not* contain a match for the sub-query, and
+moves onto that child. Here: every `metadata` that has no `annotations`.
+
+```rust
+query!["...", missing![parent => "metadata", query!["annotations"]], "labels"]
+// .metadata.labels        (.spec.template.metadata has annotations, so it is skipped)
+```
+
+## Changing values
+
+`navigate_iter_mut` yields `&mut serde_yaml::Value` for each match. It is a
+[`LendingIterator`](https://docs.rs/gat-lending-iterator), so drive it with `while let`
+rather than a `for` loop.
+
+```rust
+use yaml_navigator::{navigate_iter_mut, query, LendingIterator};
+
+let images = query!["...", "containers", "*", "image"];
+
+let mut iter = navigate_iter_mut(&mut yaml, images);
+while let Some((_ctx, image)) = iter.next() {
+    *image = serde_yaml::Value::from("scratch");
+}
+```
+
+## Paths
+
+Every match comes with a `Context` carrying the `Path` it was found at.
+`Path::as_jq()` renders it in the `.foo[12].bar` style used throughout this README.
+
+```rust
+for (ctx, _value) in navigate_iter(&yaml, query!["...", "labels"]) {
+    println!("{}", ctx.path.as_jq());
+}
+```
