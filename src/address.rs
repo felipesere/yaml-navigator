@@ -272,9 +272,11 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 };
 
                 if predicate(value_to_check) {
+                    // a filter is only a predicate: it does not move
+                    // us into the field it checked, same as `And`/`Or`
                     find_more_addresses(
                         Candidate {
-                            starting_point: current_address.extend(&field),
+                            starting_point: current_address.clone(),
                             remaining_query,
                             search_kind: crate::SearchKind::default(),
                         },

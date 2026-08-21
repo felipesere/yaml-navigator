@@ -721,6 +721,33 @@ mod tests {
     }
 
     #[test]
+    fn filter_on_mapping_stays_on_the_mapping() {
+        let raw = indoc! {r#"
+            people:
+                - name: Felipe
+                  age: 32
+                - name: Charlotte
+                  age: 31
+            "#};
+        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+
+        let names_of_people_older_than_31 =
+            query!["people", "*", r#where!("age" => |age: u32| age > 31), "name"];
+
+        let names: Vec<_> = navigate_iter(&yaml, names_of_people_older_than_31)
+            .map(|(ctx, val)| (ctx.path.as_jq(), val))
+            .collect();
+
+        assert_eq!(
+            names,
+            vec![(
+                ".people[0].name".to_string(),
+                &Value::String("Felipe".into())
+            )]
+        );
+    }
+
+    #[test]
     fn sub_query_for_filter() {
         let raw = indoc! {r#"
             people:
@@ -894,6 +921,7 @@ mod tests {
             "people",
             "*",
             r#where!("name" => |name: String| name == "Felipe"),
+            "name",
         ];
 
         {
