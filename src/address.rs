@@ -322,29 +322,6 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 tracing::debug!("{parent} not found in current node");
                 FindAddresses::nothing()
             }
-            (Step::SubQuery(field, sub_query), val @ Value::Mapping(_)) => {
-                let value_to_check = if field == "." {
-                    val
-                } else {
-                    let Some(value) = val.as_mapping().unwrap().get(&field) else {
-                        break 'match_block FindAddresses::nothing();
-                    };
-                    value
-                };
-
-                if matching_addresses(value_to_check, sub_query).is_empty() {
-                    FindAddresses::nothing()
-                } else {
-                    find_more_addresses(
-                        Candidate {
-                            starting_point: current_address.extend(&field),
-                            remaining_query,
-                            search_kind: crate::SearchKind::default(),
-                        },
-                        root,
-                    )
-                }
-            }
             (Step::And(sub_queries), val @ Value::Mapping(_)) => {
                 let value = val;
                 let all_match = sub_queries

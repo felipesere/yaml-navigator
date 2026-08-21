@@ -40,13 +40,6 @@ macro_rules! r#where {
     }};
 }
 
-#[macro_export]
-macro_rules! sub {
-    ($field:literal => $sub_query:expr) => {{
-        $crate::Step::sub_query($field, $sub_query)
-    }};
-}
-
 /// Checks that the sub-query matches somewhere below the
 /// current node, without moving there. Use a following step
 /// to carry on in whichever direction you actually want.
@@ -207,7 +200,6 @@ pub enum Step {
     All,
     Filter(String, Arc<dyn Fn(&serde_yaml::Value) -> bool>),
     Has(Query),
-    SubQuery(String, Query),
     Range(Range<usize>),
     Missing {
         parent: String,
@@ -281,7 +273,6 @@ impl Step {
             Step::All => "all",
             Step::Filter(_, _) => "filter",
             Step::Has(_) => "has",
-            Step::SubQuery(_, _) => "sub_query",
             Step::Missing { .. } => "missing",
         }
     }
@@ -316,10 +307,6 @@ impl Step {
     pub fn has(query: impl Into<Query>) -> Step {
         Step::Has(query.into())
     }
-
-    pub fn sub_query(field: impl Into<String>, query: Query) -> Step {
-        Step::SubQuery(field.into(), query)
-    }
 }
 
 impl std::fmt::Debug for Step {
@@ -334,7 +321,6 @@ impl std::fmt::Debug for Step {
             Self::Range(r) => f.debug_tuple("Range").field(r).finish(),
             Self::Filter(arg0, _arg1) => f.debug_tuple("Filter").field(arg0).finish(),
             Self::Has(sub_query) => f.debug_tuple("Has").field(sub_query).finish(),
-            Self::SubQuery(arg, _arg2) => f.debug_tuple("SubQuery").field(arg).finish(),
             Self::Recursive => write!(f, "Recursive"),
             Self::Missing { parent, sub_query } => f
                 .debug_tuple("Missing")
@@ -802,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn sub_query_for_filter() {
+    fn a_named_query_reused_as_a_predicate() {
         let raw = indoc! {r#"
             people:
             - name: Felipe
@@ -833,7 +819,7 @@ mod tests {
             r#where!("street" => |street: String| street == "Foo"),
         ];
 
-        let finds_address = query!["people", "*", sub!("." => live_on_foo_street),];
+        let finds_address = query!["people", "*", has![live_on_foo_street],];
 
         let felipe: Vec<_> = navigate_iter(&yaml, finds_address).collect();
         assert_eq!(felipe.len(), 1);
