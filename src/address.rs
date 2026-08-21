@@ -292,7 +292,7 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                                 remaining_query,
                                 search_kind: crate::SearchKind::default(),
                             },
-                            any,
+                            root,
                         );
                     } else {
                         tracing::debug!("sub_query had matches, ignoring parent");

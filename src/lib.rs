@@ -1090,4 +1090,29 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    #[traced_test]
+    fn negative_lookup_below_the_root() {
+        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+            spec:
+              template:
+                metadata:
+                  labels:
+                    echo: 5
+            "#})
+        .unwrap();
+
+        let labels_of_metadata_without_annotations = query![
+            "...",
+            missing![parent => "metadata", query!["annotations"]],
+            "labels"
+        ];
+
+        let labels: Vec<_> = navigate_iter(&yaml, labels_of_metadata_without_annotations)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+
+        assert_eq!(labels, vec![".spec.template.metadata.labels"]);
+    }
 }
