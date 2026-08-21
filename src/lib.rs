@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use std::ops::Range;
 use std::sync::Arc;
 use std::{collections::VecDeque, rc::Rc};
@@ -478,16 +479,20 @@ impl<'input> gat_lending_iterator::LendingIterator for ManyMutResults<'input> {
         }
 
         while let Some(address) = self.found_addresses.pop_front() {
-            // SAFETY: see https://docs.rs/polonius-the-crab/0.3.1/polonius_the_crab/#the-arcanemagic
-            let self_ = unsafe { &mut *(self as *mut Self) };
-            if let Some(found_node) = get_mut(self_.root_node, &address) {
-                return Some((
-                    Context {
-                        path: address.into(),
-                    },
-                    found_node,
-                ));
+            // Check with a shared borrow first so that the mutable borrow
+            // below only ever flows into the `return`. Handing out the
+            // `&mut` conditionally is what borrowck (pre-polonius) rejects.
+            if get(self.root_node, &address).is_none() {
+                continue;
             }
+            let found_node = get_mut(self.root_node, &address).expect("just checked it is there");
+
+            return Some((
+                Context {
+                    path: address.into(),
+                },
+                found_node,
+            ));
         }
         None
     }
