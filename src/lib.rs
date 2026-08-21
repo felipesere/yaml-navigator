@@ -47,6 +47,16 @@ macro_rules! sub {
     }};
 }
 
+/// Checks that the sub-query matches somewhere below the
+/// current node, without moving there. Use a following step
+/// to carry on in whichever direction you actually want.
+#[macro_export]
+macro_rules! has {
+    ($sub_query:expr) => {{
+        $crate::Step::has($sub_query)
+    }};
+}
+
 #[macro_export]
 macro_rules! and {
     ($($a:expr $(,)?)+) => {{
@@ -196,7 +206,7 @@ pub enum Step {
     At(usize),
     All,
     Filter(String, Arc<dyn Fn(&serde_yaml::Value) -> bool>),
-    /// TODO: Replace `SubQuery` with `And(Vec<Query>)` with a single entry
+    Has(Query),
     SubQuery(String, Query),
     Range(Range<usize>),
     Missing {
@@ -270,6 +280,7 @@ impl Step {
             Step::Range(_) => "range",
             Step::All => "all",
             Step::Filter(_, _) => "filter",
+            Step::Has(_) => "has",
             Step::SubQuery(_, _) => "sub_query",
             Step::Missing { .. } => "missing",
         }
@@ -302,6 +313,10 @@ impl Step {
         )
     }
 
+    pub fn has(query: impl Into<Query>) -> Step {
+        Step::Has(query.into())
+    }
+
     pub fn sub_query(field: impl Into<String>, query: Query) -> Step {
         Step::SubQuery(field.into(), query)
     }
@@ -318,6 +333,7 @@ impl std::fmt::Debug for Step {
             Self::All => write!(f, "All"),
             Self::Range(r) => f.debug_tuple("Range").field(r).finish(),
             Self::Filter(arg0, _arg1) => f.debug_tuple("Filter").field(arg0).finish(),
+            Self::Has(sub_query) => f.debug_tuple("Has").field(sub_query).finish(),
             Self::SubQuery(arg, _arg2) => f.debug_tuple("SubQuery").field(arg).finish(),
             Self::Recursive => write!(f, "Recursive"),
             Self::Missing { parent, sub_query } => f
@@ -736,8 +752,12 @@ mod tests {
             "#};
         let yaml: Value = serde_yaml::from_str(raw).unwrap();
 
-        let names_of_people_older_than_31 =
-            query!["people", "*", r#where!("age" => |age: u32| age > 31), "name"];
+        let names_of_people_older_than_31 = query![
+            "people",
+            "*",
+            r#where!("age" => |age: u32| age > 31),
+            "name"
+        ];
 
         let names: Vec<_> = navigate_iter(&yaml, names_of_people_older_than_31)
             .map(|(ctx, val)| (ctx.path.as_jq(), val))
@@ -817,6 +837,43 @@ mod tests {
 
         let felipe: Vec<_> = navigate_iter(&yaml, finds_address).collect();
         assert_eq!(felipe.len(), 1);
+    }
+
+    #[test]
+    fn has_checks_a_subtree_without_moving_the_cursor() {
+        let raw = indoc! {r#"
+            people:
+                - name: Felipe
+                  address:
+                    street: Foo
+                - name: Charlotte
+                  address:
+                    street: Bar
+                - name: Alice
+            "#};
+        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+
+        let names_of_people_on_foo_street = query![
+            "people",
+            "*",
+            has![query![
+                "address",
+                r#where!("street" => |street: String| street == "Foo")
+            ]],
+            "name"
+        ];
+
+        let names: Vec<_> = navigate_iter(&yaml, names_of_people_on_foo_street)
+            .map(|(ctx, val)| (ctx.path.as_jq(), val))
+            .collect();
+
+        assert_eq!(
+            names,
+            vec![(
+                ".people[0].name".to_string(),
+                &Value::String("Felipe".into())
+            )]
+        );
     }
 
     #[test]
