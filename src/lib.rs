@@ -1115,4 +1115,23 @@ mod tests {
 
         assert_eq!(labels, vec![".spec.template.metadata.labels"]);
     }
+
+    #[test]
+    #[traced_test]
+    fn recursive_search_skips_keys_that_are_not_strings() {
+        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+            spec:
+              12: a key that is not a string
+              template:
+                annotations:
+                  alpha: 1
+            "#})
+        .unwrap();
+
+        let annotations: Vec<_> = navigate_iter(&yaml, query!["...", "annotations"])
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+
+        assert_eq!(annotations, vec![".spec.template.annotations"]);
+    }
 }

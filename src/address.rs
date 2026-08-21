@@ -141,7 +141,12 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
         tracing::trace!("Recursion, adding all fields...");
         if let Some(m) = node.as_mapping() {
             for (key, _) in m {
-                let field = key.as_str().unwrap().to_string();
+                // an `Address` can only point at string keys,
+                // so anything else is not reachable by a query
+                let Some(field) = key.as_str().map(|f| f.to_string()) else {
+                    tracing::trace!("Skipping the key {key:?} in mapping for recursion from {current_address}, it is not a string");
+                    continue;
+                };
                 tracing::trace!("Adding a candidate for \"{field}\" in mapping for recursion from {current_address}");
                 additional_paths.push(Candidate {
                     starting_point: current_address.extend(field),
