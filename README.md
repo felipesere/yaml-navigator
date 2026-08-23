@@ -5,7 +5,8 @@ The syntax is more minimal and focused in extracting values, not producing any n
 
 A query is a list of steps. Some steps **move** the cursor (a field name, an index, `"*"`),
 others only **ask a question** and leave the cursor where it is (`where!`, `has!`, `and!`, `or!`).
-You compose them with the `query!` macro and run them with `navigate_iter`.
+You compose them with the `query!` macro and run them with `navigate_iter`. A query can itself
+be an element of a bigger query, so you can name a piece once and reuse it.
 
 ```rust
 use yaml_navigator::{navigate_iter, query};
@@ -149,7 +150,9 @@ query!["spec", "template", "spec", "containers", 0, "ports",
 ### `has!` — test that a subtree exists
 
 `has!` takes a whole query and asks whether it matches anything below the current node.
-The cursor does not move, so the next step continues from where you were.
+The cursor does not move, so the next step continues from where you were. If you want the
+sub-query to actually take you there rather than just ask, drop the `has!` and put the query
+in directly — see [Composing queries](#composing-queries).
 
 ```rust
 query!["spec", "template", "spec", "containers", "*", has!["ports"], "name"]
@@ -203,6 +206,55 @@ let on_nginx = query!["image", r#where!("." => |i: String| i.starts_with("nginx"
 query!["spec", "template", "spec", "containers", "*", not![on_nginx], "name"]
 // .spec.template.spec.containers[1].name = String("sidecar")
 ```
+
+## Composing queries
+
+A `Query` is itself a valid element of `query!`, so you can name a piece and reuse it.
+
+```rust
+let containers = query!["spec", "template", "spec", "containers"];
+
+query![containers, "*", "name"]
+// .spec.template.spec.containers[0].name
+// .spec.template.spec.containers[1].name
+```
+
+Splicing is **flat**: there is no nesting and no scope, so
+
+```rust
+query!["a", query!["x", "y"], "b"]  ==  query!["a", "x", "y", "b"]
+```
+
+A function returning a `Query` works just as well, which is the tidiest way to build up a
+vocabulary for a document shape you query a lot:
+
+```rust
+fn containers() -> Query {
+    query!["spec", "template", "spec", "containers"]
+}
+
+query![containers(), 0, "name"]
+// .spec.template.spec.containers[0].name
+```
+
+Splicing a query **moves the cursor** — that is the difference from `has!`, `not!`, `and!`
+and `or!`, which take a query too but only ask whether it matches and leave you where you
+were:
+
+```rust
+let on_nginx = || query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+
+// Spliced in: we walk into `.image` and carry on from there.
+query!["spec", "template", "spec", "containers", "*", on_nginx()]
+// .spec.template.spec.containers[0].image = String("nginx:1.25")
+
+// Wrapped in `has!`: we are still on the container.
+query!["spec", "template", "spec", "containers", "*", has![on_nginx()], "name"]
+// .spec.template.spec.containers[0].name = String("web")
+```
+
+Splicing consumes the query, so to use the same one in two places either `clone()` it or,
+as above, bind a closure that builds a fresh one.
 
 ## Changing values
 

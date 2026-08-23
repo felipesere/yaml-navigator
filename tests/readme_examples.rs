@@ -39,6 +39,10 @@ fn paths(query: yaml_navigator::Query) -> Vec<String> {
         .collect()
 }
 
+fn containers() -> yaml_navigator::Query {
+    query!["spec", "template", "spec", "containers"]
+}
+
 fn found(query: yaml_navigator::Query) -> Vec<(String, Value)> {
     navigate_iter(&doc(), query)
         .map(|(ctx, val)| (ctx.path.as_jq(), val.clone()))
@@ -66,7 +70,14 @@ fn index_and_range_and_all() {
     );
 
     assert_eq!(
-        paths(query!["spec", "template", "spec", "containers", "*", "name"]),
+        paths(query![
+            "spec",
+            "template",
+            "spec",
+            "containers",
+            "*",
+            "name"
+        ]),
         vec![
             ".spec.template.spec.containers[0].name",
             ".spec.template.spec.containers[1].name"
@@ -349,8 +360,52 @@ fn mutating() {
     let after: Vec<_> = navigate_iter(&yaml, images)
         .map(|(_ctx, val)| val.clone())
         .collect();
+    assert_eq!(after, vec![Value::from("scratch"), Value::from("scratch")]);
+}
+
+#[test]
+fn reusing_a_query_inside_another() {
+    let containers = query!["spec", "template", "spec", "containers"];
+
     assert_eq!(
-        after,
-        vec![Value::from("scratch"), Value::from("scratch")]
+        paths(query![containers, "*", "name"]),
+        vec![
+            ".spec.template.spec.containers[0].name",
+            ".spec.template.spec.containers[1].name"
+        ]
+    );
+
+    assert_eq!(
+        format!("{:?}", query!["a", query!["x", "y"], "b"].remaining_steps()),
+        format!("{:?}", query!["a", "x", "y", "b"].remaining_steps())
+    );
+}
+
+#[test]
+fn a_helper_function_returning_a_query() {
+    assert_eq!(
+        paths(query![containers(), 0, "name"]),
+        vec![".spec.template.spec.containers[0].name"]
+    );
+}
+
+#[test]
+fn splicing_versus_has() {
+    let on_nginx = || query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+
+    assert_eq!(
+        found(query![containers(), "*", on_nginx()]),
+        vec![(
+            ".spec.template.spec.containers[0].image".to_string(),
+            Value::from("nginx:1.25")
+        )]
+    );
+
+    assert_eq!(
+        found(query![containers(), "*", has![on_nginx()], "name"]),
+        vec![(
+            ".spec.template.spec.containers[0].name".to_string(),
+            Value::from("web")
+        )]
     );
 }

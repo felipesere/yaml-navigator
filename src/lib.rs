@@ -22,13 +22,27 @@ macro_rules! step {
     };
 }
 
+/// Builds a [`Query`] out of a list of steps.
+///
+/// An element is a field name, an index, a range, a [`Step`] (so `has!`, `not!`,
+/// `where!`, `and!`, `or!` and `branch!` all fit) — or another [`Query`], whose
+/// steps are spliced into the one being built. Splicing is flat: there is no
+/// nesting and no scope, so
+///
+/// ```text
+/// query!["a", query!["x", "y"], "b"]  ==  query!["a", "x", "y", "b"]
+/// ```
+///
+/// A spliced query therefore **moves** the cursor, unlike [`has!`] and [`not!`],
+/// which only ask whether it matches.
 #[macro_export]
 macro_rules! query {
     ($($a:expr $(,)?)+) => {{
 
-        let steps: Vec<$crate::Step> = vec![
-            $($crate::step!($a),)+
-        ];
+        let mut steps: Vec<$crate::Step> = Vec::new();
+        $(
+            steps.extend($crate::Query::from($a).remaining_steps().iter().cloned());
+        )+
         $crate::Query::from(steps)
     }};
 }
@@ -53,33 +67,21 @@ macro_rules! has {
 #[macro_export]
 macro_rules! and {
     ($($a:expr $(,)?)+) => {{
-        let mut arms: Vec<$crate::Query> = Vec::new();
-        $(
-            arms.push($a.into());
-        )+
-        $crate::Step::And(arms)
+        $crate::Step::And(vec![$($a.into(),)+])
     }};
 }
 
 #[macro_export]
 macro_rules! or {
     ($($a:expr $(,)?)+) => {{
-        let mut arms: Vec<$crate::Query> = Vec::new();
-        $(
-            arms.push($a.into());
-        )+
-        $crate::Step::Or(arms)
+        $crate::Step::Or(vec![$($a.into(),)+])
     }};
 }
 
 #[macro_export]
 macro_rules! branch {
     ($($a:expr $(,)?)+) => {{
-        #[allow(clippy::vec_init_then_push)]
-        let arms: Vec<$crate::Query> = vec![
-            $($a.into(),)+
-        ];
-        $crate::Step::Branch(arms)
+        $crate::Step::Branch(vec![$($a.into(),)+])
     }};
 }
 
@@ -99,6 +101,12 @@ pub struct Query {
 }
 
 impl Query {
+    /// The steps this query has not consumed yet.
+    #[doc(hidden)]
+    pub fn remaining_steps(&self) -> &[Step] {
+        &self.steps[self.index..]
+    }
+
     fn take_step(&self) -> Option<(Step, Query)> {
         self.steps.get(self.index).cloned().map(|next| {
             (
@@ -1416,5 +1424,176 @@ mod tests {
             .collect();
 
         assert_eq!(annotations, vec![".spec.template.annotations"]);
+    }
+
+    const PEOPLE: &str = r#"
+people:
+- name: Felipe
+  surname: Sere
+  address:
+    street: Foo
+    city: Legoland
+- name: Charlotte
+  surname: Fereday
+  address:
+    street: Bar
+    city: Duploton
+"#;
+
+    const DEPLOYMENT: &str = r#"
+metadata:
+  name: web
+spec:
+  template:
+    metadata:
+      labels:
+        app: web
+  containers:
+  - name: web
+  - name: sidecar
+"#;
+
+    fn paths(yaml: &Value, query: Query) -> Vec<String> {
+        navigate_iter(yaml, query)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect()
+    }
+
+    #[test]
+    fn a_named_query_spliced_into_another_query() {
+        let yaml: Value = serde_yaml::from_str(DEPLOYMENT).unwrap();
+
+        let labels = query!["metadata", "labels"];
+
+        assert_eq!(
+            paths(&yaml, query!["spec", "template", labels, "app"]),
+            vec![".spec.template.metadata.labels.app"]
+        );
+    }
+
+    #[test]
+    fn a_spliced_query_at_the_start_and_at_the_end() {
+        let yaml: Value = serde_yaml::from_str(DEPLOYMENT).unwrap();
+
+        let head = query!["spec", "containers"];
+        assert_eq!(
+            paths(&yaml, query![head, "*", "name"]),
+            vec![".spec.containers[0].name", ".spec.containers[1].name"]
+        );
+
+        let tail = query!["template", "metadata", "labels"];
+        assert_eq!(
+            paths(&yaml, query!["spec", tail]),
+            vec![".spec.template.metadata.labels"]
+        );
+    }
+
+    #[test]
+    fn a_function_returning_a_query_is_a_valid_step() {
+        fn containers() -> Query {
+            query!["spec", "containers", "*"]
+        }
+
+        let yaml: Value = serde_yaml::from_str(DEPLOYMENT).unwrap();
+
+        assert_eq!(
+            paths(&yaml, query![containers(), "name"]),
+            vec![".spec.containers[0].name", ".spec.containers[1].name"]
+        );
+    }
+
+    #[test]
+    fn splicing_is_flat() {
+        let spliced = query!["a", query!["x", "y"], "b"];
+        let inline = query!["a", "x", "y", "b"];
+
+        assert_eq!(spliced.steps.len(), 4);
+        // `Step` holds an `Arc<dyn Fn>`, so it has no `PartialEq` to compare with.
+        assert_eq!(
+            format!("{:?}", spliced.steps),
+            format!("{:?}", inline.steps)
+        );
+    }
+
+    #[test]
+    #[traced_test]
+    fn splicing_a_recursive_query() {
+        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+            metadata:
+              labels:
+                alpha: 1
+            spec:
+              template:
+                metadata:
+                  labels:
+                    charlie: 3
+                foo:
+                  bar:
+                    labels:
+                      echo: 5
+            "#})
+        .unwrap();
+
+        let deep_labels = query!["...", "labels"];
+
+        assert_eq!(
+            paths(&yaml, query!["spec", deep_labels]),
+            paths(&yaml, query!["spec", "...", "labels"])
+        );
+        assert_eq!(paths(&yaml, query!["spec", "...", "labels"]).len(), 2);
+    }
+
+    #[test]
+    fn a_spliced_query_moves_the_cursor_unlike_has() {
+        let yaml: Value = serde_yaml::from_str(PEOPLE).unwrap();
+
+        let on_foo_street = || query!["address", r#where!("street" => |s: String| s == "Foo")];
+
+        // Spliced in: the query walks into `.address` and carries on from there.
+        assert_eq!(
+            paths(&yaml, query!["people", "*", on_foo_street(), "city"]),
+            vec![".people[0].address.city"]
+        );
+
+        // Wrapped in `has!`: it only asks, so we are still on the person.
+        assert_eq!(
+            paths(&yaml, query!["people", "*", has![on_foo_street()], "name"]),
+            vec![".people[0].name"]
+        );
+    }
+
+    #[test]
+    fn a_spliced_predicate_query_still_only_asks() {
+        let yaml: Value = serde_yaml::from_str(PEOPLE).unwrap();
+
+        let is_felipe = query![r#where!("name" => |name: String| name == "Felipe")];
+
+        assert_eq!(
+            paths(&yaml, query!["people", "*", is_felipe, "name"]),
+            vec![".people[0].name"]
+        );
+    }
+
+    #[test]
+    fn splicing_an_empty_query_adds_nothing() {
+        let yaml: Value = serde_yaml::from_str(DEPLOYMENT).unwrap();
+
+        assert_eq!(
+            paths(&yaml, query!["metadata", Query::default(), "name"]),
+            vec![".metadata.name"]
+        );
+    }
+
+    #[test]
+    fn steps_and_vecs_of_steps_are_query_elements() {
+        let yaml: Value = serde_yaml::from_str(DEPLOYMENT).unwrap();
+
+        assert_eq!(
+            paths(
+                &yaml,
+                query![Step::field("metadata"), vec![Step::field("name")]]
+            ),
+            vec![".metadata.name"]
+        );
     }
 }
