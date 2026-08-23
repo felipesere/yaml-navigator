@@ -29,7 +29,7 @@ macro_rules! query {
         let steps: Vec<$crate::Step> = vec![
             $($crate::step!($a),)+
         ];
-        Query::from(steps)
+        $crate::Query::from(steps)
     }};
 }
 
@@ -83,13 +83,12 @@ macro_rules! branch {
     }};
 }
 
+/// The mirror of [`has!`]: checks that the sub-query matches
+/// *nowhere* below the current node, without moving there.
 #[macro_export]
-macro_rules! missing {
-    (parent => $field:literal, $sub_query:expr) => {{
-        $crate::Step::Missing {
-            parent: $field.to_string(),
-            sub_query: $sub_query,
-        }
+macro_rules! not {
+    ($sub_query:expr) => {{
+        $crate::Step::not($sub_query)
     }};
 }
 
@@ -200,11 +199,8 @@ pub enum Step {
     All,
     Filter(String, Arc<dyn Fn(&serde_yaml::Value) -> bool>),
     Has(Query),
+    Not(Query),
     Range(Range<usize>),
-    Missing {
-        parent: String,
-        sub_query: Query,
-    },
 }
 
 impl std::fmt::Display for Step {
@@ -273,7 +269,7 @@ impl Step {
             Step::All => "all",
             Step::Filter(_, _) => "filter",
             Step::Has(_) => "has",
-            Step::Missing { .. } => "missing",
+            Step::Not(_) => "not",
         }
     }
 
@@ -307,6 +303,10 @@ impl Step {
     pub fn has(query: impl Into<Query>) -> Step {
         Step::Has(query.into())
     }
+
+    pub fn not(query: impl Into<Query>) -> Step {
+        Step::Not(query.into())
+    }
 }
 
 impl std::fmt::Debug for Step {
@@ -321,12 +321,8 @@ impl std::fmt::Debug for Step {
             Self::Range(r) => f.debug_tuple("Range").field(r).finish(),
             Self::Filter(arg0, _arg1) => f.debug_tuple("Filter").field(arg0).finish(),
             Self::Has(sub_query) => f.debug_tuple("Has").field(sub_query).finish(),
+            Self::Not(sub_query) => f.debug_tuple("Not").field(sub_query).finish(),
             Self::Recursive => write!(f, "Recursive"),
-            Self::Missing { parent, sub_query } => f
-                .debug_tuple("Missing")
-                .field(parent)
-                .field(sub_query)
-                .finish(),
         }
     }
 }
@@ -1303,19 +1299,15 @@ mod tests {
             "#})
         .unwrap();
 
-        let metadata_without_annotations =
-            query!["...", missing![parent => "metadata", query!["annotations"]]];
+        let metadata_without_annotations = query!["...", "metadata", not!["annotations"]];
 
         let parents: Vec<_> = navigate_iter(&yaml, metadata_without_annotations)
             .map(|(ctx, _)| ctx.path.as_jq())
             .collect();
         assert_eq!(parents, vec![".metadata", ".spec.template.metadata"]);
 
-        let labels_of_metadata_without_annotations = query![
-            "...",
-            missing![parent => "metadata", query!["annotations"]],
-            "labels"
-        ];
+        let labels_of_metadata_without_annotations =
+            query!["...", "metadata", not!["annotations"], "labels"];
 
         let labels: Vec<_> = navigate_iter(&yaml, labels_of_metadata_without_annotations)
             .map(|(ctx, val)| (ctx.path.as_jq(), val))
@@ -1342,17 +1334,69 @@ mod tests {
             "#})
         .unwrap();
 
-        let labels_of_metadata_without_annotations = query![
-            "...",
-            missing![parent => "metadata", query!["annotations"]],
-            "labels"
-        ];
+        let labels_of_metadata_without_annotations =
+            query!["...", "metadata", not!["annotations"], "labels"];
 
         let labels: Vec<_> = navigate_iter(&yaml, labels_of_metadata_without_annotations)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
 
         assert_eq!(labels, vec![".spec.template.metadata.labels"]);
+    }
+
+    #[test]
+    #[traced_test]
+    fn negative_lookup_of_an_absent_field() {
+        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+            containers:
+              - name: web
+                metadata:
+                  labels:
+                    echo: 5
+              - name: sidecar
+            "#})
+        .unwrap();
+
+        let without_metadata = query!["containers", "*", not!["metadata"], "name"];
+
+        let names: Vec<_> = navigate_iter(&yaml, without_metadata)
+            .map(|(ctx, val)| (ctx.path.as_jq(), val.as_str().unwrap().to_string()))
+            .collect();
+
+        assert_eq!(
+            names,
+            vec![(".containers[1].name".to_string(), "sidecar".to_string())]
+        );
+    }
+
+    #[test]
+    #[traced_test]
+    fn negative_lookup_takes_a_deep_query() {
+        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+            containers:
+              - name: web
+                metadata:
+                  annotations:
+                    alpha: 1
+              - name: sidecar
+                metadata:
+                  labels:
+                    beta: 2
+            "#})
+        .unwrap();
+
+        let no_annotations = query![
+            "containers",
+            "*",
+            not![query!["metadata", "annotations"]],
+            "name"
+        ];
+
+        let names: Vec<_> = navigate_iter(&yaml, no_annotations)
+            .map(|(_ctx, val)| val.as_str().unwrap().to_string())
+            .collect();
+
+        assert_eq!(names, vec!["sidecar".to_string()]);
     }
 
     #[test]

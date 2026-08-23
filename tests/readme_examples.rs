@@ -1,8 +1,7 @@
 //! Scratch verification of every example that goes into the README.
 use serde_yaml::Value;
 use yaml_navigator::{
-    and, branch, has, missing, navigate_iter, navigate_iter_mut, or, query, r#where,
-    LendingIterator,
+    and, branch, has, navigate_iter, navigate_iter_mut, not, or, query, r#where, LendingIterator,
 };
 
 const DOC: &str = r#"
@@ -290,12 +289,48 @@ fn has_a_deep_subtree() {
 #[test]
 fn negative_lookup() {
     assert_eq!(
-        paths(query![
-            "...",
-            missing![parent => "metadata", query!["annotations"]],
-            "labels"
-        ]),
+        paths(query!["...", "metadata", not!["annotations"], "labels"]),
         vec![".metadata.labels"]
+    );
+}
+
+#[test]
+fn negative_lookup_of_an_absent_field() {
+    assert_eq!(
+        found(query![
+            "spec",
+            "template",
+            "spec",
+            "containers",
+            "*",
+            not!["ports"],
+            "name"
+        ]),
+        vec![(
+            ".spec.template.spec.containers[1].name".to_string(),
+            Value::from("sidecar")
+        )]
+    );
+}
+
+#[test]
+fn negative_lookup_of_a_deep_subtree() {
+    let on_nginx = query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+
+    assert_eq!(
+        found(query![
+            "spec",
+            "template",
+            "spec",
+            "containers",
+            "*",
+            not![on_nginx],
+            "name"
+        ]),
+        vec![(
+            ".spec.template.spec.containers[1].name".to_string(),
+            Value::from("sidecar")
+        )]
     );
 }
 

@@ -180,14 +180,28 @@ query!["spec", "template", "spec", "containers", "*",
 // .spec.template.spec.containers[0].name
 ```
 
-### `missing!` — negative lookup
+### `not!` — negative lookup
 
-`missing!` finds a named child that does *not* contain a match for the sub-query, and
-moves onto that child. Here: every `metadata` that has no `annotations`.
+`not!` is the mirror of `has!`: it keeps the current node only if the sub-query matches
+*nothing* below it. Like `has!`, it does not move the cursor. Here: every `metadata`
+that has no `annotations`.
 
 ```rust
-query!["...", missing![parent => "metadata", query!["annotations"]], "labels"]
+query!["...", "metadata", not!["annotations"], "labels"]
 // .metadata.labels        (.spec.template.metadata has annotations, so it is skipped)
+```
+
+Because it is only a predicate, it also answers "this field is absent entirely", and the
+sub-query can be as deep as you like:
+
+```rust
+query!["spec", "template", "spec", "containers", "*", not!["ports"], "name"]
+// .spec.template.spec.containers[1].name = String("sidecar")
+
+let on_nginx = query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+
+query!["spec", "template", "spec", "containers", "*", not![on_nginx], "name"]
+// .spec.template.spec.containers[1].name = String("sidecar")
 ```
 
 ## Changing values

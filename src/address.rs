@@ -307,27 +307,19 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                     )
                 }
             }
-            (Step::Missing { parent, sub_query }, any) => {
-                if let Some(field) = any.get(&parent) {
-                    tracing::debug!(
-                        "Found parent '{parent}', looking if sub-query yields no results"
-                    );
-                    if matching_addresses(field, sub_query).is_empty() {
-                        tracing::debug!("sub_query returned empty, considering parent a candidate");
-                        break 'match_block find_more_addresses(
-                            Candidate {
-                                starting_point: current_address.extend(parent.clone()),
-                                remaining_query,
-                                search_kind: crate::SearchKind::default(),
-                            },
-                            root,
-                        );
-                    } else {
-                        tracing::debug!("sub_query had matches, ignoring parent");
-                    }
+            (Step::Not(sub_query), value) => {
+                if matching_addresses(value, sub_query).is_empty() {
+                    find_more_addresses(
+                        Candidate {
+                            starting_point: current_address.clone(),
+                            remaining_query,
+                            search_kind: crate::SearchKind::default(),
+                        },
+                        root,
+                    )
+                } else {
+                    FindAddresses::nothing()
                 }
-                tracing::debug!("{parent} not found in current node");
-                FindAddresses::nothing()
             }
             (Step::And(sub_queries), value) => {
                 let all_match = sub_queries
