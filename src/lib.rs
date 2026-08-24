@@ -52,6 +52,9 @@ macro_rules! r#where {
     ($field:literal => $body:expr) => {{
         $crate::Step::filter($field, $body)
     }};
+    ($body:expr) => {{
+        $crate::Step::filter_here($body)
+    }};
 }
 
 /// Checks that the sub-query matches somewhere below the
@@ -205,7 +208,7 @@ pub enum Step {
     Branch(Vec<Query>),
     At(usize),
     All,
-    Filter(String, Arc<dyn Fn(&serde_yaml::Value) -> bool>),
+    Filter(Option<String>, Arc<dyn Fn(&serde_yaml::Value) -> bool>),
     Has(Query),
     Not(Query),
     Range(Range<usize>),
@@ -298,7 +301,19 @@ impl Step {
         fun: F,
     ) -> Step {
         Step::Filter(
-            field.into(),
+            Some(field.into()),
+            Arc::new(move |value: &serde_yaml::Value| {
+                let Ok(actual) = serde_yaml::from_value(value.clone()) else {
+                    return false;
+                };
+                fun(actual)
+            }),
+        )
+    }
+
+    pub fn filter_here<D: DeserializeOwned, F: Fn(D) -> bool + 'static>(fun: F) -> Step {
+        Step::Filter(
+            None,
             Arc::new(move |value: &serde_yaml::Value| {
                 let Ok(actual) = serde_yaml::from_value(value.clone()) else {
                     return false;
@@ -644,8 +659,12 @@ mod tests {
             "#};
         let yaml: Value = serde_yaml::from_str(raw).unwrap();
 
-        let names_of_people_aged_over_31 =
-            query!["people", r#where!("age" => |age: u32| age > 30), "name",];
+        let names_of_people_aged_over_31 = query![
+            "people",
+            "*",
+            r#where!("age" => |age: u32| age > 30),
+            "name",
+        ];
 
         let (_, felipe) = navigate_iter(&yaml, names_of_people_aged_over_31)
             .next()
@@ -772,6 +791,7 @@ mod tests {
 
         let charlotte = query![
             "people",
+            "*",
             r#where!("name" => |name: String| name == "Charlotte"),
             "name"
         ];
@@ -868,23 +888,94 @@ mod tests {
             "#};
         let yaml: Value = serde_yaml::from_str(raw).unwrap();
 
-        let https = query!["ports", "*", r#where!("." => |port: u32| port == 443)];
+        let https = query!["ports", "*", r#where!(|port: u32| port == 443)];
         let https: Vec<_> = navigate_iter(&yaml, https)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(https, vec![".ports[1]"]);
 
-        let enabled = query!["flags", "*", r#where!("." => |flag: bool| flag)];
+        let enabled = query!["flags", "*", r#where!(|flag: bool| flag)];
         let enabled: Vec<_> = navigate_iter(&yaml, enabled)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(enabled, vec![".flags[0]"]);
 
-        let empty = query!["nothing", r#where!("." => |v: Option<u32>| v.is_none())];
+        let empty = query!["nothing", r#where!(|v: Option<u32>| v.is_none())];
         let empty: Vec<_> = navigate_iter(&yaml, empty)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(empty, vec![".nothing"]);
+    }
+
+    #[test]
+    fn filtering_a_whole_node_rather_than_one_of_its_fields() {
+        let raw = indoc! {r#"
+            people:
+                - name: Felipe
+                  age: 42
+                - name: Charlotte
+                  age: 12
+            "#};
+        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+
+        // a `where!` without a field asks about the node we are standing on,
+        // and that node can be a mapping...
+        let grown_ups = query![
+            "people",
+            "*",
+            r#where!(|person: Mapping| person
+                .get("age")
+                .and_then(|age| age.as_u64())
+                .is_some_and(|age| age > 30))
+        ];
+        let grown_ups: Vec<_> = navigate_iter(&yaml, grown_ups)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+        assert_eq!(grown_ups, vec![".people[0]"]);
+
+        // ...or a sequence
+        let a_crowd = query!["people", r#where!(|people: Vec<Value>| people.len() > 1)];
+        let a_crowd: Vec<_> = navigate_iter(&yaml, a_crowd)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+        assert_eq!(a_crowd, vec![".people"]);
+    }
+
+    #[test]
+    fn a_filter_does_not_walk_a_sequence_by_itself() {
+        let raw = indoc! {r#"
+            people:
+                - name: Felipe
+                  age: 42
+                - name: Charlotte
+                  age: 12
+            "#};
+        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+
+        // a `where!` asks its question of a single node. Standing on the
+        // sequence there is no `name` to ask about, and the filter will not
+        // walk into the entries looking for one, so nothing matches.
+        let without_a_star = query![
+            "people",
+            r#where!("name" => |name: String| name == "Felipe"),
+            "name"
+        ];
+        let without_a_star: Vec<_> = navigate_iter(&yaml, without_a_star)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+        assert_eq!(without_a_star, Vec::<String>::new());
+
+        // the `"*"` that walks into each person has to be spelled out
+        let with_a_star = query![
+            "people",
+            "*",
+            r#where!("name" => |name: String| name == "Felipe"),
+            "name"
+        ];
+        let with_a_star: Vec<_> = navigate_iter(&yaml, with_a_star)
+            .map(|(ctx, _val)| ctx.path.as_jq())
+            .collect();
+        assert_eq!(with_a_star, vec![".people[0].name"]);
     }
 
     #[test]
@@ -903,7 +994,7 @@ mod tests {
             "*",
             "hobbies",
             "*",
-            r#where!("." => |hobby: String| hobby == "tennis")
+            r#where!(|hobby: String| hobby == "tennis")
         ];
 
         let tennis: Vec<_> = navigate_iter(&yaml, tennis)
@@ -1035,10 +1126,7 @@ mod tests {
                     "address",
                     r#where!("street" => |name: String| name == "Foo")
                 ),
-                query!(
-                    "hobbies",
-                    r#where!("." => |hobby: String| hobby == "tennis")
-                ),
+                query!("hobbies", "*", r#where!(|hobby: String| hobby == "tennis")),
             ],
             "age"
         ];
@@ -1083,12 +1171,10 @@ mod tests {
             or![
                 query!(
                     "hobbies",
-                    r#where!("." => |name: String| name == "computer")
+                    "*",
+                    r#where!(|hobby: String| hobby == "computer")
                 ),
-                query!(
-                    "sports",
-                    r#where!("." => |sport: String| sport == "swimming")
-                ),
+                query!("sports", "*", r#where!(|sport: String| sport == "swimming")),
             ],
             "age"
         ];

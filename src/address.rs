@@ -222,17 +222,11 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 }
                 FindAddresses::branching(additional_paths)
             }
-            // a scalar has no fields, so the only thing a filter can
-            // ask about is the scalar itself, spelled "."
-            (
-                Step::Filter(field, predicate),
-                scalar @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)),
-            ) => {
-                if field != "." || !predicate(scalar) {
+            (Step::Filter(None, predicate), value) => {
+                if !predicate(value) {
                     FindAddresses::nothing()
                 } else {
                     // a filter is only a predicate, it does not move us anywhere,
-                    // and there is nowhere to go from a scalar anyway
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.clone(),
@@ -243,39 +237,9 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                     )
                 }
             }
-            (Step::Filter(field, predicate), Value::Sequence(sequence)) => {
-                let mut additional_paths = Vec::new();
-                for (idx, val) in sequence.iter().enumerate() {
-                    let value_to_check = if field == "." {
-                        val
-                    } else {
-                        let Some(value) = val.get(&field) else {
-                            continue;
-                        };
-                        value
-                    };
-
-                    if !predicate(value_to_check) {
-                        continue;
-                    }
-
-                    additional_paths.push(Candidate {
-                        starting_point: current_address.extend(idx),
-                        remaining_query: remaining_query.clone(),
-                        search_kind: crate::SearchKind::default(),
-                    })
-                }
-
-                FindAddresses::branching(additional_paths)
-            }
-            (Step::Filter(field, predicate), val @ Value::Mapping(_)) => {
-                let value_to_check = if field == "." {
-                    val
-                } else {
-                    let Some(value) = val.as_mapping().unwrap().get(&field) else {
-                        break 'match_block FindAddresses::nothing();
-                    };
-                    value
+            (Step::Filter(Some(field), predicate), Value::Mapping(mapping)) => {
+                let Some(value_to_check) = mapping.get(&field) else {
+                    break 'match_block FindAddresses::nothing();
                 };
 
                 if predicate(value_to_check) {

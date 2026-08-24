@@ -1,5 +1,5 @@
 //! Scratch verification of every example that goes into the README.
-use serde_yaml::Value;
+use serde_yaml::{Mapping, Value};
 use yaml_navigator::{
     and, branch, has, navigate_iter, navigate_iter_mut, not, or, query, r#where, LendingIterator,
 };
@@ -120,42 +120,10 @@ fn filter_on_a_sequence() {
             "template",
             "spec",
             "containers",
+            "*",
             r#where!("name" => |name: String| name == "sidecar"),
             "image"
         ]),
-        vec![(
-            ".spec.template.spec.containers[1].image".to_string(),
-            Value::from("envoy:1.29")
-        )]
-    );
-}
-
-#[test]
-fn filter_on_a_sequence_with_and_without_a_star() {
-    // without `*` the filter itself walks the sequence
-    let implicit = found(query![
-        "spec",
-        "template",
-        "spec",
-        "containers",
-        r#where!("name" => |name: String| name == "sidecar"),
-        "image"
-    ]);
-
-    // with `*` we are already on each mapping, and the filter tests that mapping
-    let explicit = found(query![
-        "spec",
-        "template",
-        "spec",
-        "containers",
-        "*",
-        r#where!("name" => |name: String| name == "sidecar"),
-        "image"
-    ]);
-
-    assert_eq!(implicit, explicit);
-    assert_eq!(
-        implicit,
         vec![(
             ".spec.template.spec.containers[1].image".to_string(),
             Value::from("envoy:1.29")
@@ -185,11 +153,66 @@ fn filter_the_node_itself() {
             "containers",
             0,
             "ports",
-            r#where!("." => |port: u32| port == 443)
+            "*",
+            r#where!(|port: u32| port == 443)
         ]),
         vec![(
             ".spec.template.spec.containers[0].ports[1]".to_string(),
             Value::from(443)
+        )]
+    );
+}
+
+#[test]
+fn filter_a_whole_sequence_by_its_length() {
+    assert_eq!(
+        paths(query![
+            "spec",
+            "template",
+            "spec",
+            "containers",
+            0,
+            "ports",
+            r#where!(|ports: Vec<Value>| ports.len() == 2)
+        ]),
+        vec![".spec.template.spec.containers[0].ports"]
+    );
+}
+
+#[test]
+fn filter_a_field_that_is_a_sequence() {
+    assert_eq!(
+        found(query![
+            "spec",
+            "template",
+            "spec",
+            "containers",
+            "*",
+            r#where!("ports" => |ports: Vec<Value>| ports.len() > 1),
+            "name"
+        ]),
+        vec![(
+            ".spec.template.spec.containers[0].name".to_string(),
+            Value::from("web")
+        )]
+    );
+}
+
+#[test]
+fn filter_a_whole_mapping() {
+    assert_eq!(
+        found(query![
+            "spec",
+            "template",
+            "spec",
+            "containers",
+            "*",
+            r#where!(|container: Mapping| container.len() == 3),
+            "name"
+        ]),
+        vec![(
+            ".spec.template.spec.containers[0].name".to_string(),
+            Value::from("web")
         )]
     );
 }
@@ -278,7 +301,7 @@ fn branch_over_indices() {
 
 #[test]
 fn has_a_deep_subtree() {
-    let on_nginx = query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+    let on_nginx = query!["image", r#where!(|i: String| i.starts_with("nginx"))];
 
     assert_eq!(
         found(query![
@@ -326,7 +349,7 @@ fn negative_lookup_of_an_absent_field() {
 
 #[test]
 fn negative_lookup_of_a_deep_subtree() {
-    let on_nginx = query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+    let on_nginx = query!["image", r#where!(|i: String| i.starts_with("nginx"))];
 
     assert_eq!(
         found(query![
@@ -391,7 +414,7 @@ fn a_helper_function_returning_a_query() {
 
 #[test]
 fn splicing_versus_has() {
-    let on_nginx = || query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+    let on_nginx = || query!["image", r#where!(|i: String| i.starts_with("nginx"))];
 
     assert_eq!(
         found(query![containers(), "*", on_nginx()]),

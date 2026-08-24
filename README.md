@@ -106,29 +106,28 @@ you carry on with whatever step you actually wanted next.
 
 ### `where!` — test a value with a closure
 
-The closure takes any `serde::Deserialize` type; if the value at that field will not
-deserialize into it, the entry simply does not match.
+The closure takes any `serde::Deserialize` type; if the value will not deserialize into it,
+the node simply does not match.
 
-Against a **mapping**, it tests one field and stays on the mapping:
+Given a field name, `where!` tests that field of the mapping you are on, and leaves you on
+the mapping:
 
 ```rust
 query!["metadata", r#where!("name" => |name: String| name == "web"), "labels"]
 // .metadata.labels
 ```
 
-Against a **sequence**, `where!` walks the entries itself and keeps the ones that pass,
-so you do not need a `"*"` in front of it:
+Given no field name, it tests **the node you are standing on**:
 
 ```rust
-query!["spec", "template", "spec", "containers",
-       r#where!("name" => |name: String| name == "sidecar"),
-       "image"]
-// .spec.template.spec.containers[1].image = String("envoy:1.29")
+query!["spec", "template", "spec", "containers", 0, "ports", "*",
+       r#where!(|port: u32| port == 443)]
+// .spec.template.spec.containers[0].ports[1] = Number(443)
 ```
 
-Writing the `"*"` anyway gives the same answer by a different route — `"*"` puts you on each
-container in turn, and the filter then tests that mapping. Both are fine; the shorter one
-reads better in a long query.
+Either way, `where!` only ever asks its question of a single node — it does not walk a
+sequence for you. Put a `"*"` in front of it to ask the question of every entry, as the
+`ports` example above does, and as this one does over the containers:
 
 ```rust
 query!["spec", "template", "spec", "containers", "*",
@@ -137,12 +136,37 @@ query!["spec", "template", "spec", "containers", "*",
 // .spec.template.spec.containers[1].image = String("envoy:1.29")
 ```
 
-Use `"."` as the field name to test the entries themselves rather than a field of them:
+### Asking about a whole node
+
+Because the closure names its own type, a `where!` with no field can deserialize the entire
+node rather than a scalar. Ask for a `Vec<Value>` and you get the sequence itself, which is
+how you ask about its length (`Value` here is `serde_yaml::Value`):
 
 ```rust
 query!["spec", "template", "spec", "containers", 0, "ports",
-       r#where!("." => |port: u32| port == 443)]
-// .spec.template.spec.containers[0].ports[1] = Number(443)
+       r#where!(|ports: Vec<Value>| ports.len() == 2)]
+// .spec.template.spec.containers[0].ports
+```
+
+That leaves you on the sequence. To ask the same question but stay on the container — "which
+containers expose more than one port?" — name the field instead:
+
+```rust
+query!["spec", "template", "spec", "containers", "*",
+       r#where!("ports" => |ports: Vec<Value>| ports.len() > 1),
+       "name"]
+// .spec.template.spec.containers[0].name = String("web")
+```
+
+A mapping works the same way: a `serde_yaml::Mapping` gets you the node whole, and any type
+of your own that derives `Deserialize` gets you a typed view of it — with the usual rule that
+a node which will not deserialize does not match.
+
+```rust
+query!["spec", "template", "spec", "containers", "*",
+       r#where!(|container: Mapping| container.len() == 3),
+       "name"]
+// .spec.template.spec.containers[0].name = String("web")   (the sidecar has no ports)
 ```
 
 `where!` is exported as `r#where!`, since `where` is a Rust keyword.
@@ -162,7 +186,7 @@ query!["spec", "template", "spec", "containers", "*", has!["ports"], "name"]
 The argument is a query, so the question can be as deep as you like:
 
 ```rust
-let on_nginx = query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+let on_nginx = query!["image", r#where!(|i: String| i.starts_with("nginx"))];
 
 query!["spec", "template", "spec", "containers", "*", has![on_nginx], "name"]
 ```
@@ -201,7 +225,7 @@ sub-query can be as deep as you like:
 query!["spec", "template", "spec", "containers", "*", not!["ports"], "name"]
 // .spec.template.spec.containers[1].name = String("sidecar")
 
-let on_nginx = query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+let on_nginx = query!["image", r#where!(|i: String| i.starts_with("nginx"))];
 
 query!["spec", "template", "spec", "containers", "*", not![on_nginx], "name"]
 // .spec.template.spec.containers[1].name = String("sidecar")
@@ -242,7 +266,7 @@ and `or!`, which take a query too but only ask whether it matches and leave you 
 were:
 
 ```rust
-let on_nginx = || query!["image", r#where!("." => |i: String| i.starts_with("nginx"))];
+let on_nginx = || query!["image", r#where!(|i: String| i.starts_with("nginx"))];
 
 // Spliced in: we walk into `.image` and carry on from there.
 query!["spec", "template", "spec", "containers", "*", on_nginx()]
