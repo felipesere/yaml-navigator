@@ -13,7 +13,7 @@ use yaml_navigator::{navigate_iter, query};
 
 let yaml: serde_yaml::Value = serde_yaml::from_str(input).unwrap();
 
-for (ctx, value) in navigate_iter(&yaml, query!["metadata", "name"]) {
+for (ctx, value) in navigate_iter(&yaml, &query!["metadata", "name"]) {
     println!("{} = {value:?}", ctx.path.as_jq());   // .metadata.name = String("web")
 }
 ```
@@ -291,7 +291,7 @@ use yaml_navigator::{navigate_iter_mut, query, LendingIterator};
 
 let images = query!["...", "containers", "*", "image"];
 
-let mut iter = navigate_iter_mut(&mut yaml, images);
+let mut iter = navigate_iter_mut(&mut yaml, &images);
 while let Some((_ctx, image)) = iter.next() {
     *image = serde_yaml::Value::from("scratch");
 }
@@ -303,7 +303,7 @@ Every match comes with a `Context` carrying the `Path` it was found at.
 `Path::as_jq()` renders it in the `.foo[12].bar` style used throughout this README.
 
 ```rust
-for (ctx, _value) in navigate_iter(&yaml, query!["...", "labels"]) {
+for (ctx, _value) in navigate_iter(&yaml, &query!["...", "labels"]) {
     println!("{}", ctx.path.as_jq());
 }
 ```

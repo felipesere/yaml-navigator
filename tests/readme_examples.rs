@@ -34,7 +34,7 @@ fn doc() -> Value {
 }
 
 fn paths(query: yaml_navigator::Query) -> Vec<String> {
-    navigate_iter(&doc(), query)
+    navigate_iter(&doc(), &query)
         .map(|(ctx, _)| ctx.path.as_jq())
         .collect()
 }
@@ -44,7 +44,7 @@ fn containers() -> yaml_navigator::Query {
 }
 
 fn found(query: yaml_navigator::Query) -> Vec<(String, Value)> {
-    navigate_iter(&doc(), query)
+    navigate_iter(&doc(), &query)
         .map(|(ctx, val)| (ctx.path.as_jq(), val.clone()))
         .collect()
 }
@@ -374,13 +374,13 @@ fn mutating() {
     let images = query!["...", "containers", "*", "image"];
 
     {
-        let mut iter = navigate_iter_mut(&mut yaml, images.clone());
+        let mut iter = navigate_iter_mut(&mut yaml, &images);
         while let Some((_ctx, image)) = iter.next() {
             *image = Value::from("scratch");
         }
     }
 
-    let after: Vec<_> = navigate_iter(&yaml, images)
+    let after: Vec<_> = navigate_iter(&yaml, &images)
         .map(|(_ctx, val)| val.clone())
         .collect();
     assert_eq!(after, vec![Value::from("scratch"), Value::from("scratch")]);
@@ -399,8 +399,8 @@ fn reusing_a_query_inside_another() {
     );
 
     assert_eq!(
-        format!("{:?}", query!["a", query!["x", "y"], "b"].remaining_steps()),
-        format!("{:?}", query!["a", "x", "y", "b"].remaining_steps())
+        format!("{:?}", query!["a", query!["x", "y"], "b"].steps()),
+        format!("{:?}", query!["a", "x", "y", "b"].steps())
     );
 }
 

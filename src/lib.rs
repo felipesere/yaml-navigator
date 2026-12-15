@@ -41,7 +41,7 @@ macro_rules! query {
 
         let mut steps: Vec<$crate::Step> = Vec::new();
         $(
-            steps.extend($crate::Query::from($a).remaining_steps().iter().cloned());
+            steps.extend($crate::Query::from($a).steps().iter().cloned());
         )+
         $crate::Query::from(steps)
     }};
@@ -97,25 +97,41 @@ macro_rules! not {
     }};
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Query {
-    steps: Rc<[Step]>,
+#[derive(Debug, Clone)]
+struct QueryState<'query> {
+    query: &'query Query,
     index: usize,
 }
 
-impl Query {
-    /// The steps this query has not consumed yet.
-    #[doc(hidden)]
-    pub fn remaining_steps(&self) -> &[Step] {
-        &self.steps[self.index..]
+impl<'query> From<&'query Query> for QueryState<'query> {
+    fn from(value: &'query Query) -> Self {
+        Self {
+            query: value,
+            index: 0,
+        }
     }
+}
 
-    fn take_step(&self) -> Option<(Step, Query)> {
-        self.steps.get(self.index).cloned().map(|next| {
+#[derive(Clone, Debug, Default)]
+pub struct Query {
+    steps: Rc<[Step]>,
+}
+
+impl Query {
+    /// All steps of this query.
+    #[doc(hidden)]
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+}
+
+impl<'query> QueryState<'query> {
+    fn take_step(&self) -> Option<(&'query Step, QueryState<'query>)> {
+        self.query.steps.get(self.index).map(|next| {
             (
                 next,
-                Query {
-                    steps: Rc::clone(&self.steps),
+                QueryState {
+                    query: self.query,
                     index: self.index + 1,
                 },
             )
@@ -225,7 +241,6 @@ impl<S: Into<Step>> From<S> for Query {
         let step = value.into();
         Query {
             steps: Rc::from(vec![step]),
-            index: 0,
         }
     }
 }
@@ -234,7 +249,6 @@ impl From<Vec<Step>> for Query {
     fn from(steps: Vec<Step>) -> Self {
         Query {
             steps: Rc::from(steps),
-            index: 0,
         }
     }
 }
@@ -352,26 +366,26 @@ impl std::fmt::Debug for Step {
 
 /// A possible hit that warrants further investigation.
 #[derive(Debug)]
-pub(crate) struct Candidate {
+pub(crate) struct Candidate<'query> {
     /// Where the match started. Deliberatly not an address to not borrow from serde_yaml::Value
     pub(crate) starting_point: Address,
     /// The remaining steps of the query
-    pub(crate) remaining_query: Query,
-    pub(crate) search_kind: SearchKind,
+    pub(crate) remaining_query: QueryState<'query>,
+    pub(crate) search_kind: SearchKind<'query>,
 }
 
 /// The kind of search process we are in
 #[derive(Debug, Default, Clone)]
-pub(crate) enum SearchKind {
+pub(crate) enum SearchKind<'query> {
     /// Just searching from the root of the tree downwards
     #[default]
     Normal,
     /// A recursive search where the `Query` can match from any point downwards
-    Recursive(Query),
+    Recursive(QueryState<'query>),
 }
 
-pub struct ManyResults<'input> {
-    candidates: VecDeque<Candidate>,
+pub struct ManyResults<'input, 'query> {
+    candidates: VecDeque<Candidate<'query>>,
     root_node: &'input Value,
 }
 
@@ -414,7 +428,7 @@ impl From<Address> for Path {
     }
 }
 
-impl<'input> Iterator for ManyResults<'input> {
+impl<'input, 'query> Iterator for ManyResults<'input, 'query> {
     type Item = (Context, &'input Value);
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -472,14 +486,14 @@ fn get<'a>(node: &'a Value, adr: &Address) -> Option<&'a Value> {
     current_node
 }
 
-pub struct ManyMutResults<'input> {
-    candidates: VecDeque<Candidate>,
+pub struct ManyMutResults<'input, 'query> {
+    candidates: VecDeque<Candidate<'query>>,
     // the addresses here have to be relative to the root
     found_addresses: VecDeque<Address>,
     root_node: &'input mut Value,
 }
 
-impl<'input> gat_lending_iterator::LendingIterator for ManyMutResults<'input> {
+impl<'input, 'query> gat_lending_iterator::LendingIterator for ManyMutResults<'input, 'query> {
     type Item<'a>
         = (Context, &'a mut Value)
     where
@@ -529,23 +543,31 @@ fn value_name(value: &Value) -> &'static str {
     }
 }
 
-pub fn navigate_iter(root_node: &Value, query: Query) -> ManyResults<'_> {
+pub fn navigate_iter<'input, 'query>(
+    root_node: &'input Value,
+    query: &'query Query,
+) -> ManyResults<'input, 'query> {
+    let state = QueryState { query, index: 0 };
+
     ManyResults {
         root_node,
         candidates: VecDeque::from([Candidate {
             starting_point: Address::default(),
-            remaining_query: query,
+            remaining_query: state,
             search_kind: SearchKind::Normal,
         }]),
     }
 }
 
-pub fn navigate_iter_mut(input: &mut Value, query: Query) -> ManyMutResults<'_> {
+pub fn navigate_iter_mut<'input, 'query>(
+    input: &'input mut Value,
+    query: &'query Query,
+) -> ManyMutResults<'input, 'query> {
     ManyMutResults {
         root_node: input,
         candidates: VecDeque::from_iter([Candidate {
             starting_point: Address::default(),
-            remaining_query: query,
+            remaining_query: QueryState { query, index: 0 },
             search_kind: SearchKind::Normal,
         }]),
         found_addresses: VecDeque::default(),
@@ -592,13 +614,13 @@ mod tests {
 
         let first_persons_name = query!["people", 0, "name",];
 
-        let (ctx, felipe) = navigate_iter(&yaml, first_persons_name).next().unwrap();
+        let (ctx, felipe) = navigate_iter(&yaml, &first_persons_name).next().unwrap();
         assert_eq!(felipe, &Value::String("Felipe".into()));
         assert_eq!(&ctx.path.as_jq(), ".people[0].name");
 
         let yoga = query!("people", "*", "sports", 1,);
 
-        let yoga: Vec<_> = navigate_iter(&yaml, yoga)
+        let yoga: Vec<_> = navigate_iter(&yaml, &yoga)
             .map(|(ctx, val)| (ctx.path.as_jq(), val))
             .collect();
         assert_eq!(
@@ -625,7 +647,7 @@ mod tests {
 
         let yaml: Value = serde_yaml::from_str(raw).unwrap();
 
-        let names: Vec<_> = navigate_iter(&yaml, query)
+        let names: Vec<_> = navigate_iter(&yaml, &query)
             .filter_map(|(_ctx, v)| v.as_str())
             .collect();
 
@@ -666,7 +688,7 @@ mod tests {
             "name",
         ];
 
-        let (_, felipe) = navigate_iter(&yaml, names_of_people_aged_over_31)
+        let (_, felipe) = navigate_iter(&yaml, &names_of_people_aged_over_31)
             .next()
             .unwrap();
         assert_eq!(felipe, &Value::String("Felipe".into()));
@@ -701,12 +723,12 @@ mod tests {
 
         let missing_property = query!["people", "*", "car"];
 
-        let no_one = navigate_iter(&yaml, missing_property).next();
+        let no_one = navigate_iter(&yaml, &missing_property).next();
         assert!(no_one.is_none());
 
         let filter_does_not_match = query!["people", r#where!("age" => |age: u32| age < 4),];
 
-        let no_one = navigate_iter(&yaml, filter_does_not_match).next();
+        let no_one = navigate_iter(&yaml, &filter_does_not_match).next();
         assert!(no_one.is_none());
     }
 
@@ -744,7 +766,7 @@ mod tests {
             r#where!("street" => |street: String| street == "Foo")
         ];
 
-        let felipe: Vec<_> = navigate_iter(&yaml, finds_address).collect();
+        let felipe: Vec<_> = navigate_iter(&yaml, &finds_address).collect();
         assert_eq!(felipe.len(), 1);
     }
 
@@ -766,7 +788,7 @@ mod tests {
             "name"
         ];
 
-        let names: Vec<_> = navigate_iter(&yaml, names_of_people_older_than_31)
+        let names: Vec<_> = navigate_iter(&yaml, &names_of_people_older_than_31)
             .map(|(ctx, val)| (ctx.path.as_jq(), val))
             .collect();
 
@@ -796,7 +818,7 @@ mod tests {
             "name"
         ];
 
-        let found: Vec<_> = navigate_iter(&yaml, charlotte)
+        let found: Vec<_> = navigate_iter(&yaml, &charlotte)
             .map(|(ctx, val)| (ctx.path.as_jq(), val))
             .collect();
 
@@ -843,7 +865,7 @@ mod tests {
 
         let finds_address = query!["people", "*", has![live_on_foo_street],];
 
-        let felipe: Vec<_> = navigate_iter(&yaml, finds_address).collect();
+        let felipe: Vec<_> = navigate_iter(&yaml, &finds_address).collect();
         assert_eq!(felipe.len(), 1);
     }
 
@@ -857,19 +879,19 @@ mod tests {
 
         let dot_key = query!["weird", "."];
 
-        let found: Vec<_> = navigate_iter(&yaml, dot_key.clone())
+        let found: Vec<_> = navigate_iter(&yaml, &dot_key)
             .map(|(_ctx, val)| val)
             .collect();
         assert_eq!(found, vec![&Value::String("value".into())]);
 
         {
-            let mut iter = navigate_iter_mut(&mut yaml, dot_key.clone());
+            let mut iter = navigate_iter_mut(&mut yaml, &dot_key);
             while let Some((_ctx, val)) = iter.next() {
                 *val = Value::from("changed");
             }
         }
 
-        let after: Vec<_> = navigate_iter(&yaml, dot_key)
+        let after: Vec<_> = navigate_iter(&yaml, &dot_key)
             .map(|(_ctx, val)| val)
             .collect();
         assert_eq!(after, vec![&Value::String("changed".into())]);
@@ -889,19 +911,19 @@ mod tests {
         let yaml: Value = serde_yaml::from_str(raw).unwrap();
 
         let https = query!["ports", "*", r#where!(|port: u32| port == 443)];
-        let https: Vec<_> = navigate_iter(&yaml, https)
+        let https: Vec<_> = navigate_iter(&yaml, &https)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(https, vec![".ports[1]"]);
 
         let enabled = query!["flags", "*", r#where!(|flag: bool| flag)];
-        let enabled: Vec<_> = navigate_iter(&yaml, enabled)
+        let enabled: Vec<_> = navigate_iter(&yaml, &enabled)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(enabled, vec![".flags[0]"]);
 
         let empty = query!["nothing", r#where!(|v: Option<u32>| v.is_none())];
-        let empty: Vec<_> = navigate_iter(&yaml, empty)
+        let empty: Vec<_> = navigate_iter(&yaml, &empty)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(empty, vec![".nothing"]);
@@ -928,14 +950,14 @@ mod tests {
                 .and_then(|age| age.as_u64())
                 .is_some_and(|age| age > 30))
         ];
-        let grown_ups: Vec<_> = navigate_iter(&yaml, grown_ups)
+        let grown_ups: Vec<_> = navigate_iter(&yaml, &grown_ups)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(grown_ups, vec![".people[0]"]);
 
         // ...or a sequence
         let a_crowd = query!["people", r#where!(|people: Vec<Value>| people.len() > 1)];
-        let a_crowd: Vec<_> = navigate_iter(&yaml, a_crowd)
+        let a_crowd: Vec<_> = navigate_iter(&yaml, &a_crowd)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(a_crowd, vec![".people"]);
@@ -960,7 +982,7 @@ mod tests {
             r#where!("name" => |name: String| name == "Felipe"),
             "name"
         ];
-        let without_a_star: Vec<_> = navigate_iter(&yaml, without_a_star)
+        let without_a_star: Vec<_> = navigate_iter(&yaml, &without_a_star)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(without_a_star, Vec::<String>::new());
@@ -972,7 +994,7 @@ mod tests {
             r#where!("name" => |name: String| name == "Felipe"),
             "name"
         ];
-        let with_a_star: Vec<_> = navigate_iter(&yaml, with_a_star)
+        let with_a_star: Vec<_> = navigate_iter(&yaml, &with_a_star)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(with_a_star, vec![".people[0].name"]);
@@ -997,7 +1019,7 @@ mod tests {
             r#where!(|hobby: String| hobby == "tennis")
         ];
 
-        let tennis: Vec<_> = navigate_iter(&yaml, tennis)
+        let tennis: Vec<_> = navigate_iter(&yaml, &tennis)
             .map(|(ctx, val)| (ctx.path.as_jq(), val))
             .collect();
 
@@ -1022,7 +1044,7 @@ mod tests {
         // `branch` collects the addresses of both arms and carries on from each
         let both_people = query!["people", branch![query![0], query![1]], "name"];
 
-        let names: Vec<_> = navigate_iter(&yaml, both_people)
+        let names: Vec<_> = navigate_iter(&yaml, &both_people)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(names, vec![".people[0].name", ".people[1].name"]);
@@ -1035,7 +1057,7 @@ mod tests {
             "name"
         ];
 
-        let names: Vec<_> = navigate_iter(&yaml, at_least_two_named)
+        let names: Vec<_> = navigate_iter(&yaml, &at_least_two_named)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(names, vec![".people[0].name"]);
@@ -1048,7 +1070,7 @@ mod tests {
             "name"
         ];
 
-        let names: Vec<_> = navigate_iter(&yaml, any_of_the_two_named)
+        let names: Vec<_> = navigate_iter(&yaml, &any_of_the_two_named)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(names, vec![".people[1].name"]);
@@ -1078,7 +1100,7 @@ mod tests {
             "name"
         ];
 
-        let names: Vec<_> = navigate_iter(&yaml, names_of_people_on_foo_street)
+        let names: Vec<_> = navigate_iter(&yaml, &names_of_people_on_foo_street)
             .map(|(ctx, val)| (ctx.path.as_jq(), val))
             .collect();
 
@@ -1132,7 +1154,7 @@ mod tests {
         ];
 
         let felipe: Vec<_> =
-            navigate_iter(&yaml, age_of_people_living_on_foo_street_playing_tennis)
+            navigate_iter(&yaml, &age_of_people_living_on_foo_street_playing_tennis)
                 .map(|(_ctx, v)| v)
                 .collect();
         assert_eq!(felipe, vec![&serde_yaml::Value::Number(32.into())]);
@@ -1179,7 +1201,7 @@ mod tests {
             "age"
         ];
 
-        let both: Vec<_> = navigate_iter(&yaml, computer_or_swimming)
+        let both: Vec<_> = navigate_iter(&yaml, &computer_or_swimming)
             .map(|(_ctx, v)| v)
             .collect();
         assert_eq!(
@@ -1226,7 +1248,7 @@ mod tests {
         ];
 
         {
-            let mut iter = navigate_iter_mut(&mut yaml, felipes_name);
+            let mut iter = navigate_iter_mut(&mut yaml, &felipes_name);
 
             while let Some((_, name)) = iter.next() {
                 *name = serde_yaml::Value::from("epileF");
@@ -1262,11 +1284,11 @@ mod tests {
 
         let hobbies_and_sport = query!["people", "*", branch!["hobbies", "sports"], "*"];
 
-        let all: Vec<_> = navigate_iter(&yaml, hobbies_and_sport.clone()).collect();
+        let all: Vec<_> = navigate_iter(&yaml, &hobbies_and_sport).collect();
         assert_eq!(all.len(), 4);
 
         {
-            let mut iter = navigate_iter_mut(&mut yaml, hobbies_and_sport.clone());
+            let mut iter = navigate_iter_mut(&mut yaml, &hobbies_and_sport);
             while let Some((_ctx, hobby_or_sport)) = iter.next() {
                 *hobby_or_sport = serde_yaml::Value::from("F1");
             }
@@ -1329,11 +1351,11 @@ mod tests {
 
         let annotations_everywhere = query!["...", "annotations"];
 
-        let all: Vec<_> = navigate_iter(&yaml, annotations_everywhere.clone()).collect();
+        let all: Vec<_> = navigate_iter(&yaml, &annotations_everywhere).collect();
         assert_eq!(3, all.len());
 
         {
-            let mut iter = navigate_iter_mut(&mut yaml, annotations_everywhere);
+            let mut iter = navigate_iter_mut(&mut yaml, &annotations_everywhere);
             while let Some((_ctx, annotations)) = iter.next() {
                 if let Some(m) = annotations.as_mapping_mut() {
                     m.insert("new".into(), 100.into());
@@ -1368,7 +1390,7 @@ mod tests {
         "#]]
         .assert_eq(&serde_yaml::to_string(&yaml).unwrap());
 
-        let labels: Vec<_> = navigate_iter(&yaml, query!["spec", "...", "labels"]).collect();
+        let labels: Vec<_> = navigate_iter(&yaml, &query!["spec", "...", "labels"]).collect();
         assert_eq!(2, labels.len());
     }
 
@@ -1395,7 +1417,7 @@ mod tests {
 
         let metadata_without_annotations = query!["...", "metadata", not!["annotations"]];
 
-        let parents: Vec<_> = navigate_iter(&yaml, metadata_without_annotations)
+        let parents: Vec<_> = navigate_iter(&yaml, &metadata_without_annotations)
             .map(|(ctx, _)| ctx.path.as_jq())
             .collect();
         assert_eq!(parents, vec![".metadata", ".spec.template.metadata"]);
@@ -1403,7 +1425,7 @@ mod tests {
         let labels_of_metadata_without_annotations =
             query!["...", "metadata", not!["annotations"], "labels"];
 
-        let labels: Vec<_> = navigate_iter(&yaml, labels_of_metadata_without_annotations)
+        let labels: Vec<_> = navigate_iter(&yaml, &labels_of_metadata_without_annotations)
             .map(|(ctx, val)| (ctx.path.as_jq(), val))
             .collect();
         assert_eq!(1, labels.len());
@@ -1431,7 +1453,7 @@ mod tests {
         let labels_of_metadata_without_annotations =
             query!["...", "metadata", not!["annotations"], "labels"];
 
-        let labels: Vec<_> = navigate_iter(&yaml, labels_of_metadata_without_annotations)
+        let labels: Vec<_> = navigate_iter(&yaml, &labels_of_metadata_without_annotations)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
 
@@ -1453,7 +1475,7 @@ mod tests {
 
         let without_metadata = query!["containers", "*", not!["metadata"], "name"];
 
-        let names: Vec<_> = navigate_iter(&yaml, without_metadata)
+        let names: Vec<_> = navigate_iter(&yaml, &without_metadata)
             .map(|(ctx, val)| (ctx.path.as_jq(), val.as_str().unwrap().to_string()))
             .collect();
 
@@ -1486,7 +1508,7 @@ mod tests {
             "name"
         ];
 
-        let names: Vec<_> = navigate_iter(&yaml, no_annotations)
+        let names: Vec<_> = navigate_iter(&yaml, &no_annotations)
             .map(|(_ctx, val)| val.as_str().unwrap().to_string())
             .collect();
 
@@ -1505,7 +1527,7 @@ mod tests {
             "#})
         .unwrap();
 
-        let annotations: Vec<_> = navigate_iter(&yaml, query!["...", "annotations"])
+        let annotations: Vec<_> = navigate_iter(&yaml, &query!["...", "annotations"])
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
 
@@ -1540,7 +1562,7 @@ spec:
 "#;
 
     fn paths(yaml: &Value, query: Query) -> Vec<String> {
-        navigate_iter(yaml, query)
+        navigate_iter(yaml, &query)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect()
     }

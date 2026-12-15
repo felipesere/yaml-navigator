@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use serde_yaml::Value;
 
-use crate::{get, value_name, Candidate, Query, SearchKind, Step};
+use crate::{get, value_name, Candidate, QueryState, SearchKind, Step};
 
 #[derive(Clone, Default, Debug)]
 pub(crate) struct Address(pub(crate) Vec<LocationFragment>);
@@ -68,10 +68,10 @@ impl Address {
     }
 }
 
-fn matching_addresses(root_node: &Value, query: Query) -> Vec<Address> {
+fn matching_addresses(root_node: &Value, query_state: QueryState) -> Vec<Address> {
     let mut candidates = VecDeque::from_iter([Candidate {
         starting_point: Address::default(),
-        remaining_query: query,
+        remaining_query: query_state,
         search_kind: crate::SearchKind::default(),
     }]);
     let mut addresses = Vec::new();
@@ -89,22 +89,22 @@ fn matching_addresses(root_node: &Value, query: Query) -> Vec<Address> {
 
 /// The outcome of advancing the the query
 #[derive(Debug)]
-pub(crate) struct FindAddresses {
+pub(crate) struct FindAddresses<'query> {
     /// there was a path that matched the query at this `Address`
     pub(crate) hit: Option<Address>,
     /// multiple viable candidates were found
-    pub(crate) branching: Vec<Candidate>,
+    pub(crate) branching: Vec<Candidate<'query>>,
 }
 
-impl FindAddresses {
-    fn hit(address: Address) -> FindAddresses {
+impl<'query> FindAddresses<'query> {
+    fn hit(address: Address) -> FindAddresses<'query> {
         FindAddresses {
             hit: Some(address),
             branching: Vec::default(),
         }
     }
 
-    fn nothing() -> FindAddresses {
+    fn nothing() -> FindAddresses<'query> {
         FindAddresses {
             hit: None,
             branching: Vec::default(),
@@ -119,7 +119,10 @@ impl FindAddresses {
     }
 }
 
-pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresses {
+pub(crate) fn find_more_addresses<'query>(
+    path: Candidate<'query>,
+    root: &Value,
+) -> FindAddresses<'query> {
     let current_address = path.starting_point;
     tracing::trace!("Looking at {current_address}");
     // Are we at the end of the query?
@@ -178,7 +181,7 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 } else {
                     find_more_addresses(
                         Candidate {
-                            starting_point: current_address.extend(&f),
+                            starting_point: current_address.extend(f),
                             remaining_query,
                             search_kind: crate::SearchKind::default(),
                         },
@@ -187,12 +190,12 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 }
             }
             (Step::At(idx), Value::Sequence(s)) => {
-                if s.get(idx).is_none() {
+                if s.get(*idx).is_none() {
                     FindAddresses::nothing()
                 } else {
                     find_more_addresses(
                         Candidate {
-                            starting_point: current_address.extend(idx),
+                            starting_point: current_address.extend(*idx),
                             remaining_query,
                             search_kind: crate::SearchKind::default(),
                         },
@@ -202,7 +205,7 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
             }
             (Step::Range(r), Value::Sequence(_)) => {
                 let mut additional_paths = Vec::new();
-                for point in r {
+                for point in r.clone() {
                     additional_paths.push(Candidate {
                         starting_point: current_address.extend(point),
                         remaining_query: remaining_query.clone(),
@@ -258,7 +261,8 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 }
             }
             (Step::Has(sub_query), value) => {
-                if matching_addresses(value, sub_query).is_empty() {
+                let state = QueryState::from(sub_query);
+                if matching_addresses(value, state).is_empty() {
                     FindAddresses::nothing()
                 } else {
                     find_more_addresses(
@@ -272,7 +276,8 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 }
             }
             (Step::Not(sub_query), value) => {
-                if matching_addresses(value, sub_query).is_empty() {
+                let state = QueryState::from(sub_query);
+                if matching_addresses(value, state).is_empty() {
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.clone(),
@@ -286,9 +291,10 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 }
             }
             (Step::And(sub_queries), value) => {
-                let all_match = sub_queries
-                    .iter()
-                    .all(|q| !matching_addresses(value, q.clone()).is_empty());
+                let all_match = sub_queries.iter().all(|q| {
+                    let state = QueryState::from(q);
+                    !matching_addresses(value, state).is_empty()
+                });
 
                 if !all_match {
                     FindAddresses::nothing()
@@ -304,9 +310,10 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
                 }
             }
             (Step::Or(sub_queries), value) => {
-                let any_match = sub_queries
-                    .iter()
-                    .any(|q| !matching_addresses(value, q.clone()).is_empty());
+                let any_match = sub_queries.iter().any(|q| {
+                    let state = QueryState::from(q);
+                    !matching_addresses(value, state).is_empty()
+                });
 
                 if !any_match {
                     FindAddresses::nothing()
@@ -324,7 +331,8 @@ pub(crate) fn find_more_addresses(path: Candidate, root: &Value) -> FindAddresse
             (Step::Branch(sub_queries), value) => {
                 let mut additional_paths = Vec::new();
                 for sub_query in sub_queries {
-                    for relative_address in matching_addresses(value, sub_query) {
+                    let state = QueryState::from(sub_query);
+                    for relative_address in matching_addresses(value, state) {
                         additional_paths.push(Candidate {
                             starting_point: current_address.append(relative_address),
                             remaining_query: remaining_query.clone(),
