@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use serde_yaml::Value;
 
-use crate::{get, value_name, Candidate, QueryState, SearchKind, Step};
+use crate::{get, value_name, Candidate, Query, SearchKind, Step};
 
 #[derive(Clone, Default, Debug)]
 pub(crate) struct Address(pub(crate) Vec<LocationFragment>);
@@ -68,16 +68,16 @@ impl Address {
     }
 }
 
-fn matching_addresses(root_node: &Value, query_state: QueryState) -> Vec<Address> {
+fn matching_addresses(root_node: &Value, query: &Query) -> Vec<Address> {
     let mut candidates = VecDeque::from_iter([Candidate {
         starting_point: Address::default(),
-        remaining_query: query_state,
+        next_step: 0,
         search_kind: crate::SearchKind::default(),
     }]);
     let mut addresses = Vec::new();
 
     while let Some(path_to_explore) = candidates.pop_front() {
-        let found = find_more_addresses(path_to_explore, root_node);
+        let found = find_more_addresses(path_to_explore, query, root_node);
         if let Some(address) = found.hit {
             addresses.push(address);
         }
@@ -89,22 +89,22 @@ fn matching_addresses(root_node: &Value, query_state: QueryState) -> Vec<Address
 
 /// The outcome of advancing the the query
 #[derive(Debug)]
-pub(crate) struct FindAddresses<'query> {
+pub(crate) struct FindAddresses {
     /// there was a path that matched the query at this `Address`
     pub(crate) hit: Option<Address>,
     /// multiple viable candidates were found
-    pub(crate) branching: Vec<Candidate<'query>>,
+    pub(crate) branching: Vec<Candidate>,
 }
 
-impl<'query> FindAddresses<'query> {
-    fn hit(address: Address) -> FindAddresses<'query> {
+impl FindAddresses {
+    fn hit(address: Address) -> FindAddresses {
         FindAddresses {
             hit: Some(address),
             branching: Vec::default(),
         }
     }
 
-    fn nothing() -> FindAddresses<'query> {
+    fn nothing() -> FindAddresses {
         FindAddresses {
             hit: None,
             branching: Vec::default(),
@@ -119,16 +119,14 @@ impl<'query> FindAddresses<'query> {
     }
 }
 
-pub(crate) fn find_more_addresses<'query>(
-    path: Candidate<'query>,
-    root: &Value,
-) -> FindAddresses<'query> {
+pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) -> FindAddresses {
     let current_address = path.starting_point;
     tracing::trace!("Looking at {current_address}");
     // Are we at the end of the query?
-    let Some((next_step, remaining_query)) = path.remaining_query.take_step() else {
+    let Some(next_step) = query.steps.get(path.next_step) else {
         return FindAddresses::hit(current_address);
     };
+    let following_step = path.next_step + 1;
     tracing::trace!("The next step to take is '{next_step}'");
 
     // if not, can we get the node for the current address?
@@ -140,7 +138,7 @@ pub(crate) fn find_more_addresses<'query>(
     // all possible fields/indices as additional candidates
     // and keep searching with the normal query...
     let mut additional_paths = Vec::new();
-    if let SearchKind::Recursive(recursive_query) = &path.search_kind {
+    if let SearchKind::Recursive = &path.search_kind {
         tracing::trace!("Recursion, adding all fields...");
         if let Some(m) = node.as_mapping() {
             for (key, _) in m {
@@ -153,7 +151,7 @@ pub(crate) fn find_more_addresses<'query>(
                 tracing::trace!("Adding a candidate for \"{field}\" in mapping for recursion from {current_address}");
                 additional_paths.push(Candidate {
                     starting_point: current_address.extend(field),
-                    remaining_query: recursive_query.clone(),
+                    next_step: path.next_step,
                     search_kind: path.search_kind.clone(),
                 })
             }
@@ -165,7 +163,7 @@ pub(crate) fn find_more_addresses<'query>(
                 );
                 additional_paths.push(Candidate {
                     starting_point: current_address.extend(idx),
-                    remaining_query: recursive_query.clone(),
+                    next_step: path.next_step,
                     search_kind: path.search_kind.clone(),
                 })
             }
@@ -176,15 +174,16 @@ pub(crate) fn find_more_addresses<'query>(
     let mut next = 'match_block: {
         match (next_step, node) {
             (Step::Field(f), Value::Mapping(m)) => {
-                if m.get(&f).is_none() {
+                if m.get(f).is_none() {
                     FindAddresses::nothing()
                 } else {
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.extend(f),
-                            remaining_query,
+                            next_step: following_step,
                             search_kind: crate::SearchKind::default(),
                         },
+                        query,
                         root,
                     )
                 }
@@ -196,9 +195,10 @@ pub(crate) fn find_more_addresses<'query>(
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.extend(*idx),
-                            remaining_query,
+                            next_step: following_step,
                             search_kind: crate::SearchKind::default(),
                         },
+                        query,
                         root,
                     )
                 }
@@ -208,7 +208,7 @@ pub(crate) fn find_more_addresses<'query>(
                 for point in r.clone() {
                     additional_paths.push(Candidate {
                         starting_point: current_address.extend(point),
-                        remaining_query: remaining_query.clone(),
+                        next_step: following_step,
                         search_kind: crate::SearchKind::default(),
                     });
                 }
@@ -219,7 +219,7 @@ pub(crate) fn find_more_addresses<'query>(
                 for point in 0..sequence.len() {
                     additional_paths.push(Candidate {
                         starting_point: current_address.extend(point),
-                        remaining_query: remaining_query.clone(),
+                        next_step: following_step,
                         search_kind: crate::SearchKind::default(),
                     });
                 }
@@ -233,15 +233,16 @@ pub(crate) fn find_more_addresses<'query>(
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.clone(),
-                            remaining_query,
+                            next_step: following_step,
                             search_kind: crate::SearchKind::default(),
                         },
+                        query,
                         root,
                     )
                 }
             }
             (Step::Filter(Some(field), predicate), Value::Mapping(mapping)) => {
-                let Some(value_to_check) = mapping.get(&field) else {
+                let Some(value_to_check) = mapping.get(field) else {
                     break 'match_block FindAddresses::nothing();
                 };
 
@@ -251,9 +252,10 @@ pub(crate) fn find_more_addresses<'query>(
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.clone(),
-                            remaining_query,
+                            next_step: following_step,
                             search_kind: crate::SearchKind::default(),
                         },
+                        query,
                         root,
                     )
                 } else {
@@ -261,29 +263,29 @@ pub(crate) fn find_more_addresses<'query>(
                 }
             }
             (Step::Has(sub_query), value) => {
-                let state = QueryState::from(sub_query);
-                if matching_addresses(value, state).is_empty() {
+                if matching_addresses(value, sub_query).is_empty() {
                     FindAddresses::nothing()
                 } else {
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.clone(),
-                            remaining_query,
+                            next_step: following_step,
                             search_kind: crate::SearchKind::default(),
                         },
+                        query,
                         root,
                     )
                 }
             }
             (Step::Not(sub_query), value) => {
-                let state = QueryState::from(sub_query);
-                if matching_addresses(value, state).is_empty() {
+                if matching_addresses(value, sub_query).is_empty() {
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.clone(),
-                            remaining_query,
+                            next_step: following_step,
                             search_kind: crate::SearchKind::default(),
                         },
+                        query,
                         root,
                     )
                 } else {
@@ -291,10 +293,9 @@ pub(crate) fn find_more_addresses<'query>(
                 }
             }
             (Step::And(sub_queries), value) => {
-                let all_match = sub_queries.iter().all(|q| {
-                    let state = QueryState::from(q);
-                    !matching_addresses(value, state).is_empty()
-                });
+                let all_match = sub_queries
+                    .iter()
+                    .all(|q| !matching_addresses(value, q).is_empty());
 
                 if !all_match {
                     FindAddresses::nothing()
@@ -302,18 +303,18 @@ pub(crate) fn find_more_addresses<'query>(
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.clone(),
-                            remaining_query,
+                            next_step: following_step,
                             search_kind: crate::SearchKind::default(),
                         },
+                        query,
                         root,
                     )
                 }
             }
             (Step::Or(sub_queries), value) => {
-                let any_match = sub_queries.iter().any(|q| {
-                    let state = QueryState::from(q);
-                    !matching_addresses(value, state).is_empty()
-                });
+                let any_match = sub_queries
+                    .iter()
+                    .any(|query| !matching_addresses(value, query).is_empty());
 
                 if !any_match {
                     FindAddresses::nothing()
@@ -321,9 +322,10 @@ pub(crate) fn find_more_addresses<'query>(
                     find_more_addresses(
                         Candidate {
                             starting_point: current_address.clone(),
-                            remaining_query,
+                            next_step: following_step,
                             search_kind: crate::SearchKind::default(),
                         },
+                        query,
                         root,
                     )
                 }
@@ -331,11 +333,10 @@ pub(crate) fn find_more_addresses<'query>(
             (Step::Branch(sub_queries), value) => {
                 let mut additional_paths = Vec::new();
                 for sub_query in sub_queries {
-                    let state = QueryState::from(sub_query);
-                    for relative_address in matching_addresses(value, state) {
+                    for relative_address in matching_addresses(value, sub_query) {
                         additional_paths.push(Candidate {
                             starting_point: current_address.append(relative_address),
-                            remaining_query: remaining_query.clone(),
+                            next_step: following_step,
                             search_kind: crate::SearchKind::default(),
                         })
                     }
@@ -347,8 +348,8 @@ pub(crate) fn find_more_addresses<'query>(
                 // Fall into recursive mode...
                 FindAddresses::branching(vec![Candidate {
                     starting_point: current_address,
-                    remaining_query: remaining_query.clone(),
-                    search_kind: crate::SearchKind::Recursive(remaining_query.clone()),
+                    next_step: following_step,
+                    search_kind: crate::SearchKind::Recursive,
                 }])
             }
             (step, value) => {

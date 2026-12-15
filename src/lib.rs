@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
+use std::borrow::Borrow;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
-use std::{collections::VecDeque, rc::Rc};
 
 use address::{find_more_addresses, Address};
 use serde::de::DeserializeOwned;
@@ -97,24 +98,9 @@ macro_rules! not {
     }};
 }
 
-#[derive(Debug, Clone)]
-struct QueryState<'query> {
-    query: &'query Query,
-    index: usize,
-}
-
-impl<'query> From<&'query Query> for QueryState<'query> {
-    fn from(value: &'query Query) -> Self {
-        Self {
-            query: value,
-            index: 0,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Query {
-    steps: Rc<[Step]>,
+    steps: Arc<[Step]>,
 }
 
 impl Query {
@@ -122,20 +108,6 @@ impl Query {
     #[doc(hidden)]
     pub fn steps(&self) -> &[Step] {
         &self.steps
-    }
-}
-
-impl<'query> QueryState<'query> {
-    fn take_step(&self) -> Option<(&'query Step, QueryState<'query>)> {
-        self.query.steps.get(self.index).map(|next| {
-            (
-                next,
-                QueryState {
-                    query: self.query,
-                    index: self.index + 1,
-                },
-            )
-        })
     }
 }
 
@@ -224,7 +196,10 @@ pub enum Step {
     Branch(Vec<Query>),
     At(usize),
     All,
-    Filter(Option<String>, Arc<dyn Fn(&serde_yaml::Value) -> bool>),
+    Filter(
+        Option<String>,
+        Arc<dyn Fn(&serde_yaml::Value) -> bool + Send + Sync>,
+    ),
     Has(Query),
     Not(Query),
     Range(Range<usize>),
@@ -240,7 +215,7 @@ impl<S: Into<Step>> From<S> for Query {
     fn from(value: S) -> Self {
         let step = value.into();
         Query {
-            steps: Rc::from(vec![step]),
+            steps: Arc::from(vec![step]),
         }
     }
 }
@@ -248,7 +223,7 @@ impl<S: Into<Step>> From<S> for Query {
 impl From<Vec<Step>> for Query {
     fn from(steps: Vec<Step>) -> Self {
         Query {
-            steps: Rc::from(steps),
+            steps: Arc::from(steps),
         }
     }
 }
@@ -310,7 +285,7 @@ impl Step {
         Step::Field(value.into())
     }
 
-    pub fn filter<D: DeserializeOwned, F: Fn(D) -> bool + 'static>(
+    pub fn filter<D: DeserializeOwned, F: Fn(D) -> bool + 'static + Send + Sync>(
         field: impl Into<String>,
         fun: F,
     ) -> Step {
@@ -325,7 +300,9 @@ impl Step {
         )
     }
 
-    pub fn filter_here<D: DeserializeOwned, F: Fn(D) -> bool + 'static>(fun: F) -> Step {
+    pub fn filter_here<D: DeserializeOwned, F: Fn(D) -> bool + 'static + Send + Sync>(
+        fun: F,
+    ) -> Step {
         Step::Filter(
             None,
             Arc::new(move |value: &serde_yaml::Value| {
@@ -366,27 +343,28 @@ impl std::fmt::Debug for Step {
 
 /// A possible hit that warrants further investigation.
 #[derive(Debug)]
-pub(crate) struct Candidate<'query> {
+pub(crate) struct Candidate {
     /// Where the match started. Deliberatly not an address to not borrow from serde_yaml::Value
     pub(crate) starting_point: Address,
-    /// The remaining steps of the query
-    pub(crate) remaining_query: QueryState<'query>,
-    pub(crate) search_kind: SearchKind<'query>,
+    /// the next step in the root Query to account for
+    next_step: usize,
+    pub(crate) search_kind: SearchKind,
 }
 
 /// The kind of search process we are in
 #[derive(Debug, Default, Clone)]
-pub(crate) enum SearchKind<'query> {
+pub(crate) enum SearchKind {
     /// Just searching from the root of the tree downwards
     #[default]
     Normal,
-    /// A recursive search where the `Query` can match from any point downwards
-    Recursive(QueryState<'query>),
+    /// Could match anywhere in the tree
+    Recursive,
 }
 
-pub struct ManyResults<'input, 'query> {
-    candidates: VecDeque<Candidate<'query>>,
+pub struct ManyResults<'input, Q> {
+    candidates: VecDeque<Candidate>,
     root_node: &'input Value,
+    query: Q,
 }
 
 /// A bit `Context` that goes along with
@@ -428,17 +406,16 @@ impl From<Address> for Path {
     }
 }
 
-impl<'input, 'query> Iterator for ManyResults<'input, 'query> {
+impl<'input, Q: Borrow<Query>> Iterator for ManyResults<'input, Q> {
     type Item = (Context, &'input Value);
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(path_to_explore) = self.candidates.pop_front() {
             tracing::trace!(
-                "Next candidate to explore: '{}' with query: '{:?}'",
+                "Next candidate to explore: '{}'",
                 path_to_explore.starting_point,
-                path_to_explore.remaining_query,
             );
-            let found = find_more_addresses(path_to_explore, self.root_node);
+            let found = find_more_addresses(path_to_explore, self.query.borrow(), self.root_node);
             tracing::trace!("Adding to the list of candidates: {:?}", found.branching);
             self.candidates.extend(found.branching);
 
@@ -486,14 +463,15 @@ fn get<'a>(node: &'a Value, adr: &Address) -> Option<&'a Value> {
     current_node
 }
 
-pub struct ManyMutResults<'input, 'query> {
-    candidates: VecDeque<Candidate<'query>>,
+pub struct ManyMutResults<'input, Q> {
+    candidates: VecDeque<Candidate>,
     // the addresses here have to be relative to the root
     found_addresses: VecDeque<Address>,
     root_node: &'input mut Value,
+    query: Q,
 }
 
-impl<'input, 'query> gat_lending_iterator::LendingIterator for ManyMutResults<'input, 'query> {
+impl<'input, Q: Borrow<Query>> gat_lending_iterator::LendingIterator for ManyMutResults<'input, Q> {
     type Item<'a>
         = (Context, &'a mut Value)
     where
@@ -502,7 +480,7 @@ impl<'input, 'query> gat_lending_iterator::LendingIterator for ManyMutResults<'i
     fn next(&mut self) -> Option<Self::Item<'_>> {
         while let Some(path_to_explore) = self.candidates.pop_front() {
             tracing::trace!("Looking at {}", path_to_explore.starting_point);
-            let found = find_more_addresses(path_to_explore, self.root_node);
+            let found = find_more_addresses(path_to_explore, self.query.borrow(), self.root_node);
             self.candidates.extend(found.branching);
 
             if let Some(address) = found.hit {
@@ -543,31 +521,31 @@ fn value_name(value: &Value) -> &'static str {
     }
 }
 
-pub fn navigate_iter<'input, 'query>(
+pub fn navigate_iter<'input, Q: Borrow<Query>>(
     root_node: &'input Value,
-    query: &'query Query,
-) -> ManyResults<'input, 'query> {
-    let state = QueryState { query, index: 0 };
-
+    query: Q,
+) -> ManyResults<'input, Q> {
     ManyResults {
+        query,
         root_node,
         candidates: VecDeque::from([Candidate {
             starting_point: Address::default(),
-            remaining_query: state,
+            next_step: 0,
             search_kind: SearchKind::Normal,
         }]),
     }
 }
 
-pub fn navigate_iter_mut<'input, 'query>(
+pub fn navigate_iter_mut<'input, Q: Borrow<Query>>(
     input: &'input mut Value,
-    query: &'query Query,
-) -> ManyMutResults<'input, 'query> {
+    query: Q,
+) -> ManyMutResults<'input, Q> {
     ManyMutResults {
+        query,
         root_node: input,
         candidates: VecDeque::from_iter([Candidate {
             starting_point: Address::default(),
-            remaining_query: QueryState { query, index: 0 },
+            next_step: 0,
             search_kind: SearchKind::Normal,
         }]),
         found_addresses: VecDeque::default(),
@@ -1703,5 +1681,12 @@ spec:
             ),
             vec![".metadata.name"]
         );
+    }
+
+    #[test]
+    fn queries_are_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+
+        assert_send_sync::<Query>();
     }
 }
