@@ -257,22 +257,6 @@ impl From<Range<usize>> for Step {
 }
 
 impl Step {
-    fn name(&self) -> &'static str {
-        match self {
-            Step::Recursive => "recursive",
-            Step::Field(_) => "field",
-            Step::And(_) => "and",
-            Step::Or(_) => "or",
-            Step::Branch(_) => "branch",
-            Step::At(_) => "at",
-            Step::Range(_) => "range",
-            Step::All => "all",
-            Step::Filter(_, _) => "filter",
-            Step::Has(_) => "has",
-            Step::Not(_) => "not",
-        }
-    }
-
     pub fn at(value: usize) -> Step {
         Step::At(value)
     }
@@ -411,16 +395,10 @@ impl<'input, Q: Borrow<Query>> Iterator for ManyResults<'input, Q> {
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(path_to_explore) = self.candidates.pop_front() {
-            tracing::trace!(
-                "Next candidate to explore: '{}'",
-                path_to_explore.starting_point,
-            );
             let found = find_more_addresses(path_to_explore, self.query.borrow(), self.root_node);
-            tracing::trace!("Adding to the list of candidates: {:?}", found.branching);
             self.candidates.extend(found.branching);
 
             if let Some(address) = found.hit {
-                tracing::trace!("We got a hit: {address}");
                 let node = get(self.root_node, &address);
                 if let Some(v) = node {
                     return Some((
@@ -479,12 +457,10 @@ impl<'input, Q: Borrow<Query>> gat_lending_iterator::LendingIterator for ManyMut
 
     fn next(&mut self) -> Option<Self::Item<'_>> {
         while let Some(path_to_explore) = self.candidates.pop_front() {
-            tracing::trace!("Looking at {}", path_to_explore.starting_point);
             let found = find_more_addresses(path_to_explore, self.query.borrow(), self.root_node);
             self.candidates.extend(found.branching);
 
             if let Some(address) = found.hit {
-                tracing::trace!("We got a hit: {address}");
                 self.found_addresses.push_back(address);
             }
         }
@@ -506,18 +482,6 @@ impl<'input, Q: Borrow<Query>> gat_lending_iterator::LendingIterator for ManyMut
             ));
         }
         None
-    }
-}
-
-fn value_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Sequence(_) => "sequence",
-        Value::Mapping(_) => "mapping",
-        Value::Tagged(_) => "tagged",
     }
 }
 
@@ -557,7 +521,6 @@ mod tests {
     use gat_lending_iterator::LendingIterator;
     use serde_yaml::Mapping;
     use std::assert_eq;
-    use tracing_test::traced_test;
 
     use indoc::indoc;
 
@@ -1301,7 +1264,6 @@ mod tests {
     }
 
     #[test]
-    #[traced_test]
     fn recursive_search() {
         let mut yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
             kind: Foo
@@ -1373,7 +1335,6 @@ mod tests {
     }
 
     #[test]
-    #[traced_test]
     fn negative_lookup() {
         let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
             kind: Foo
@@ -1417,7 +1378,6 @@ mod tests {
     }
 
     #[test]
-    #[traced_test]
     fn negative_lookup_below_the_root() {
         let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
             spec:
@@ -1439,7 +1399,6 @@ mod tests {
     }
 
     #[test]
-    #[traced_test]
     fn negative_lookup_of_an_absent_field() {
         let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
             containers:
@@ -1464,7 +1423,6 @@ mod tests {
     }
 
     #[test]
-    #[traced_test]
     fn negative_lookup_takes_a_deep_query() {
         let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
             containers:
@@ -1494,7 +1452,6 @@ mod tests {
     }
 
     #[test]
-    #[traced_test]
     fn recursive_search_skips_keys_that_are_not_strings() {
         let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
             spec:
@@ -1602,7 +1559,6 @@ spec:
     }
 
     #[test]
-    #[traced_test]
     fn splicing_a_recursive_query() {
         let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
             metadata:

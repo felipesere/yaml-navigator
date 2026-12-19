@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use serde_yaml::Value;
 
-use crate::{get, value_name, Candidate, Query, SearchKind, Step};
+use crate::{get, Candidate, Query, SearchKind, Step};
 
 #[derive(Clone, Default, Debug)]
 pub(crate) struct Address(pub(crate) Vec<LocationFragment>);
@@ -138,13 +138,11 @@ impl FindAddresses {
 
 pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) -> FindAddresses {
     let current_address = path.starting_point;
-    tracing::trace!("Looking at {current_address}");
     // Are we at the end of the query?
     let Some(next_step) = query.steps.get(path.next_step) else {
         return FindAddresses::hit(current_address);
     };
     let following_step = path.next_step + 1;
-    tracing::trace!("The next step to take is '{next_step}'");
 
     // if not, can we get the node for the current address?
     let Some(node) = get(root, &current_address) else {
@@ -156,16 +154,13 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
     // and keep searching with the normal query...
     let mut additional_paths = Vec::new();
     if let SearchKind::Recursive = &path.search_kind {
-        tracing::trace!("Recursion, adding all fields...");
         if let Some(m) = node.as_mapping() {
             for (key, _) in m {
                 // an `Address` can only point at string keys,
                 // so anything else is not reachable by a query
                 let Some(field) = key.as_str().map(|f| f.to_string()) else {
-                    tracing::trace!("Skipping the key {key:?} in mapping for recursion from {current_address}, it is not a string");
                     continue;
                 };
-                tracing::trace!("Adding a candidate for \"{field}\" in mapping for recursion from {current_address}");
                 additional_paths.push(Candidate {
                     starting_point: current_address.extend(field),
                     next_step: path.next_step,
@@ -175,9 +170,6 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
         }
         if let Some(s) = node.as_sequence() {
             for idx in 0..s.len() {
-                tracing::trace!(
-                    "Adding a candidate for \"{idx}\" in sequence for recursion from {current_address}"
-                );
                 additional_paths.push(Candidate {
                     starting_point: current_address.extend(idx),
                     next_step: path.next_step,
@@ -187,7 +179,6 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
         }
     }
 
-    tracing::trace!("Checking pairing between {next_step} and {node:?}");
     let mut next = 'match_block: {
         match (next_step, node) {
             (Step::Field(f), Value::Mapping(m)) => {
@@ -365,17 +356,10 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
                     search_kind: crate::SearchKind::Recursive,
                 }])
             }
-            (step, value) => {
-                let step = step.name();
-                let value = value_name(value);
-                tracing::trace!("'{step}' not supported for '{value}'",);
-
-                FindAddresses::nothing()
-            }
+            _ => FindAddresses::nothing(),
         }
     };
 
     next.branching.extend(additional_paths);
-    tracing::trace!("This is the outcome of running the step: {next:?}");
     next
 }

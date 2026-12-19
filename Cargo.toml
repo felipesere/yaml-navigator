@@ -15,7 +15,6 @@ license = "MIT"
 gat-lending-iterator = "0.1"
 serde = "1"
 serde_yaml = "0.9"
-tracing = "0.1"
 
 [dev-dependencies]
 indoc = "2"
