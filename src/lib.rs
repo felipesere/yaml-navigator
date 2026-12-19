@@ -526,6 +526,52 @@ mod tests {
 
     use super::*;
 
+    #[cfg(feature = "serde")]
+    pub fn parse(input: &str) -> serde_yaml::Value {
+        serde_yaml::from_str(input).unwrap()
+    }
+
+    #[cfg(feature = "saphyr")]
+    pub fn parse(input: &str) -> saphyr::YamlOwned {
+        todo!()
+    }
+
+    #[cfg(feature = "serde")]
+    pub fn dump(input: &serde_yaml::Value) -> String {
+        serde_yaml::to_string(input).unwrap()
+    }
+
+    #[cfg(feature = "saphyr")]
+    pub fn dump(input: &saphyr::YamlOwned) -> String {
+        todo!()
+    }
+
+    #[cfg(feature = "serde")]
+    pub fn mapping<I: IntoIterator<Item = (Value, Value)>>(vals: I) -> serde_yaml::Value {
+        let mapping = serde_yaml::Mapping::from_iter(vals);
+
+        serde_yaml::Value::Mapping(mapping)
+    }
+
+    #[cfg(feature = "saphyr")]
+    pub fn mapping<K: std::hash::Hash + Eq, V, I: IntoIterator<Item = (K, V)>>(
+        vals: I,
+    ) -> saphyr::YamlOwned {
+        let mapping = saphyr::Mapping::from_iter(vals);
+
+        saphyr::YamlOwned::Mapping(mapping)
+    }
+
+    #[cfg(feature = "serde")]
+    pub fn value(input: &impl Into<serde_yaml::Value>) -> serde_yaml::Value {
+        input.into()
+    }
+
+    #[cfg(feature = "saphyr")]
+    pub fn value(input: &str) -> saphyr::YamlOwned {
+        todo!()
+    }
+
     #[test]
     fn it_works() {
         let raw = indoc! {r#"
@@ -551,7 +597,7 @@ mod tests {
                    - swimming
                    - yoga
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let first_persons_name = query!["people", 0, "name",];
 
@@ -586,7 +632,7 @@ mod tests {
 
         let query = query!("people", 1..4, "name",);
 
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let names: Vec<_> = navigate_iter(&yaml, &query)
             .filter_map(|(_ctx, v)| v.as_str())
@@ -620,7 +666,7 @@ mod tests {
                    - swimming
                    - yoga
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let names_of_people_aged_over_31 = query![
             "people",
@@ -660,7 +706,7 @@ mod tests {
                    - swimming
                    - yoga
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let missing_property = query!["people", "*", "car"];
 
@@ -698,7 +744,7 @@ mod tests {
                    - swimming
                    - yoga
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let finds_address = query![
             "people",
@@ -720,7 +766,7 @@ mod tests {
                 - name: Charlotte
                   age: 31
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let names_of_people_older_than_31 = query![
             "people",
@@ -750,7 +796,7 @@ mod tests {
                 - surname: Fereday
                 - name: Charlotte
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let charlotte = query![
             "people",
@@ -797,7 +843,7 @@ mod tests {
                - swimming
                - yoga
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let live_on_foo_street = query![
             "address",
@@ -816,7 +862,7 @@ mod tests {
             weird:
               ".": value
             "#};
-        let mut yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let mut yaml = parse(raw);
 
         let dot_key = query!["weird", "."];
 
@@ -849,7 +895,7 @@ mod tests {
                 - false
             nothing:
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let https = query!["ports", "*", r#where!(|port: u32| port == 443)];
         let https: Vec<_> = navigate_iter(&yaml, &https)
@@ -879,7 +925,7 @@ mod tests {
                 - name: Charlotte
                   age: 12
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         // a `where!` without a field asks about the node we are standing on,
         // and that node can be a mapping...
@@ -913,7 +959,7 @@ mod tests {
                 - name: Charlotte
                   age: 12
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         // a `where!` asks its question of a single node. Standing on the
         // sequence there is no `name` to ask about, and the filter will not
@@ -950,7 +996,7 @@ mod tests {
                     - tennis
                     - computer
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let tennis = query![
             "people",
@@ -980,7 +1026,7 @@ mod tests {
                 - name: Felipe
                 - name: Charlotte
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         // `branch` collects the addresses of both arms and carries on from each
         let both_people = query!["people", branch![query![0], query![1]], "name"];
@@ -1029,7 +1075,7 @@ mod tests {
                     street: Bar
                 - name: Alice
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let names_of_people_on_foo_street = query![
             "people",
@@ -1079,7 +1125,7 @@ mod tests {
                    - swimming
                    - yoga
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let age_of_people_living_on_foo_street_playing_tennis = query![
             "people",
@@ -1098,7 +1144,7 @@ mod tests {
             navigate_iter(&yaml, &age_of_people_living_on_foo_street_playing_tennis)
                 .map(|(_ctx, v)| v)
                 .collect();
-        assert_eq!(felipe, vec![&serde_yaml::Value::Number(32.into())]);
+        assert_eq!(felipe, vec![&32.into()]);
     }
 
     #[test]
@@ -1126,7 +1172,7 @@ mod tests {
                    - swimming
                    - yoga
             "#};
-        let yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let yaml = parse(raw);
 
         let computer_or_swimming = query![
             "people",
@@ -1145,13 +1191,7 @@ mod tests {
         let both: Vec<_> = navigate_iter(&yaml, &computer_or_swimming)
             .map(|(_ctx, v)| v)
             .collect();
-        assert_eq!(
-            both,
-            vec![
-                &serde_yaml::Value::Number(32.into()),
-                &serde_yaml::Value::Number(31.into())
-            ]
-        );
+        assert_eq!(both, vec![&31.into(), &32.into(),]);
     }
 
     #[test]
@@ -1179,7 +1219,7 @@ mod tests {
                    - swimming
                    - yoga
             "#};
-        let mut yaml: Value = serde_yaml::from_str(raw).unwrap();
+        let mut yaml = parse(raw);
 
         let felipes_name = query![
             "people",
@@ -1192,11 +1232,11 @@ mod tests {
             let mut iter = navigate_iter_mut(&mut yaml, &felipes_name);
 
             while let Some((_, name)) = iter.next() {
-                *name = serde_yaml::Value::from("epileF");
+                *name = "epileF".into();
             }
         }
 
-        let modified = serde_yaml::to_string(&yaml).unwrap();
+        let modified = dump(&yaml);
 
         expect_test::expect![[r#"
             people:
@@ -1231,11 +1271,11 @@ mod tests {
         {
             let mut iter = navigate_iter_mut(&mut yaml, &hobbies_and_sport);
             while let Some((_ctx, hobby_or_sport)) = iter.next() {
-                *hobby_or_sport = serde_yaml::Value::from("F1");
+                *hobby_or_sport = "F1".into();
             }
         }
 
-        let modified = serde_yaml::to_string(&yaml).unwrap();
+        let modified = dump(&yaml);
 
         expect_test::expect![[r#"
             people:
@@ -1265,7 +1305,7 @@ mod tests {
 
     #[test]
     fn recursive_search() {
-        let mut yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+        let mut yaml = parse(indoc! {r#"
             kind: Foo
             apiVersion: v1
             metadata:
@@ -1286,8 +1326,7 @@ mod tests {
                       echo: 5
                     annotations:
                       foxtrott: 6
-            "#})
-        .unwrap();
+            "#});
 
         let annotations_everywhere = query!["...", "annotations"];
 
@@ -1328,7 +1367,7 @@ mod tests {
                       foxtrott: 6
                       new: 100
         "#]]
-        .assert_eq(&serde_yaml::to_string(&yaml).unwrap());
+        .assert_eq(&dump(&yaml));
 
         let labels: Vec<_> = navigate_iter(&yaml, &query!["spec", "...", "labels"]).collect();
         assert_eq!(2, labels.len());
@@ -1336,7 +1375,7 @@ mod tests {
 
     #[test]
     fn negative_lookup() {
-        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+        let yaml = parse(indoc! {r#"
             kind: Foo
             apiVersion: v1
             metadata:
@@ -1351,8 +1390,7 @@ mod tests {
                       echo: 5
                     annotations:
                       foxtrott: 6
-            "#})
-        .unwrap();
+            "#});
 
         let metadata_without_annotations = query!["...", "metadata", not!["annotations"]];
 
@@ -1372,21 +1410,20 @@ mod tests {
             labels[0],
             (
                 ".metadata.labels".to_string(),
-                &serde_yaml::Value::Mapping(Mapping::from_iter([("alpha".into(), 1.into(),)]))
+                &mapping([("alpha".into(), 1.into(),)]),
             )
         );
     }
 
     #[test]
     fn negative_lookup_below_the_root() {
-        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+        let yaml = parse(indoc! {r#"
             spec:
               template:
                 metadata:
                   labels:
                     echo: 5
-            "#})
-        .unwrap();
+            "#});
 
         let labels_of_metadata_without_annotations =
             query!["...", "metadata", not!["annotations"], "labels"];
@@ -1400,15 +1437,14 @@ mod tests {
 
     #[test]
     fn negative_lookup_of_an_absent_field() {
-        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+        let yaml = parse(indoc! {r#"
             containers:
               - name: web
                 metadata:
                   labels:
                     echo: 5
               - name: sidecar
-            "#})
-        .unwrap();
+            "#});
 
         let without_metadata = query!["containers", "*", not!["metadata"], "name"];
 
@@ -1424,7 +1460,7 @@ mod tests {
 
     #[test]
     fn negative_lookup_takes_a_deep_query() {
-        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+        let yaml = parse(indoc! {r#"
             containers:
               - name: web
                 metadata:
@@ -1434,8 +1470,7 @@ mod tests {
                 metadata:
                   labels:
                     beta: 2
-            "#})
-        .unwrap();
+            "#});
 
         let no_annotations = query![
             "containers",
@@ -1453,14 +1488,13 @@ mod tests {
 
     #[test]
     fn recursive_search_skips_keys_that_are_not_strings() {
-        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+        let yaml = parse(indoc! {r#"
             spec:
               12: a key that is not a string
               template:
                 annotations:
                   alpha: 1
-            "#})
-        .unwrap();
+            "#});
 
         let annotations: Vec<_> = navigate_iter(&yaml, &query!["...", "annotations"])
             .map(|(ctx, _val)| ctx.path.as_jq())
@@ -1504,7 +1538,7 @@ spec:
 
     #[test]
     fn a_named_query_spliced_into_another_query() {
-        let yaml: Value = serde_yaml::from_str(DEPLOYMENT).unwrap();
+        let yaml = parse(DEPLOYMENT);
 
         let labels = query!["metadata", "labels"];
 
@@ -1516,7 +1550,7 @@ spec:
 
     #[test]
     fn a_spliced_query_at_the_start_and_at_the_end() {
-        let yaml: Value = serde_yaml::from_str(DEPLOYMENT).unwrap();
+        let yaml = parse(DEPLOYMENT);
 
         let head = query!["spec", "containers"];
         assert_eq!(
@@ -1537,7 +1571,7 @@ spec:
             query!["spec", "containers", "*"]
         }
 
-        let yaml: Value = serde_yaml::from_str(DEPLOYMENT).unwrap();
+        let yaml = parse(DEPLOYMENT);
 
         assert_eq!(
             paths(&yaml, query![containers(), "name"]),
@@ -1560,7 +1594,7 @@ spec:
 
     #[test]
     fn splicing_a_recursive_query() {
-        let yaml: serde_yaml::Value = serde_yaml::from_str(indoc! {r#"
+        let yaml = parse(indoc! {r#"
             metadata:
               labels:
                 alpha: 1
@@ -1573,8 +1607,7 @@ spec:
                   bar:
                     labels:
                       echo: 5
-            "#})
-        .unwrap();
+            "#});
 
         let deep_labels = query!["...", "labels"];
 
@@ -1587,7 +1620,7 @@ spec:
 
     #[test]
     fn a_spliced_query_moves_the_cursor_unlike_has() {
-        let yaml: Value = serde_yaml::from_str(PEOPLE).unwrap();
+        let yaml = parse(PEOPLE);
 
         let on_foo_street = || query!["address", r#where!("street" => |s: String| s == "Foo")];
 
@@ -1606,7 +1639,7 @@ spec:
 
     #[test]
     fn a_spliced_predicate_query_still_only_asks() {
-        let yaml: Value = serde_yaml::from_str(PEOPLE).unwrap();
+        let yaml = parse(PEOPLE);
 
         let is_felipe = query![r#where!("name" => |name: String| name == "Felipe")];
 
@@ -1618,7 +1651,7 @@ spec:
 
     #[test]
     fn splicing_an_empty_query_adds_nothing() {
-        let yaml: Value = serde_yaml::from_str(DEPLOYMENT).unwrap();
+        let yaml = parse(DEPLOYMENT);
 
         assert_eq!(
             paths(&yaml, query!["metadata", Query::default(), "name"]),
@@ -1628,7 +1661,7 @@ spec:
 
     #[test]
     fn steps_and_vecs_of_steps_are_query_elements() {
-        let yaml: Value = serde_yaml::from_str(DEPLOYMENT).unwrap();
+        let yaml = parse(DEPLOYMENT);
 
         assert_eq!(
             paths(
