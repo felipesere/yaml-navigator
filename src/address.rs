@@ -2,8 +2,7 @@
 use std::collections::VecDeque;
 use std::fmt::Write;
 
-use serde_yaml::Value;
-
+use crate::backend::{self, Value};
 use crate::{get, Candidate, Query, SearchKind, Step};
 
 #[derive(Clone, Default, Debug)]
@@ -154,22 +153,17 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
     // and keep searching with the normal query...
     let mut additional_paths = Vec::new();
     if let SearchKind::Recursive = &path.search_kind {
-        if let Some(m) = node.as_mapping() {
-            for (key, _) in m {
-                // an `Address` can only point at string keys,
-                // so anything else is not reachable by a query
-                let Some(field) = key.as_str().map(|f| f.to_string()) else {
-                    continue;
-                };
-                additional_paths.push(Candidate {
-                    starting_point: current_address.extend(field),
-                    next_step: path.next_step,
-                    search_kind: path.search_kind.clone(),
-                })
-            }
+        // an `Address` can only point at string keys,
+        // so anything else is not reachable by a query
+        for field in backend::string_keys(node).unwrap_or_default() {
+            additional_paths.push(Candidate {
+                starting_point: current_address.extend(field),
+                next_step: path.next_step,
+                search_kind: path.search_kind.clone(),
+            })
         }
-        if let Some(s) = node.as_sequence() {
-            for idx in 0..s.len() {
+        if let Some(len) = backend::sequence_len(node) {
+            for idx in 0..len {
                 additional_paths.push(Candidate {
                     starting_point: current_address.extend(idx),
                     next_step: path.next_step,
@@ -181,8 +175,8 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
 
     let mut next = 'match_block: {
         match (next_step, node) {
-            (Step::Field(f), Value::Mapping(m)) => {
-                if m.get(f).is_none() {
+            (Step::Field(f), node) => {
+                if backend::field(node, f).is_none() {
                     FindAddresses::nothing()
                 } else {
                     find_more_addresses(
@@ -196,8 +190,8 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
                     )
                 }
             }
-            (Step::At(idx), Value::Sequence(s)) => {
-                if s.get(*idx).is_none() {
+            (Step::At(idx), node) => {
+                if backend::index(node, *idx).is_none() {
                     FindAddresses::nothing()
                 } else {
                     find_more_addresses(
@@ -211,7 +205,7 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
                     )
                 }
             }
-            (Step::Range(r), Value::Sequence(_)) => {
+            (Step::Range(r), node) if backend::sequence_len(node).is_some() => {
                 let mut additional_paths = Vec::new();
                 for point in r.clone() {
                     additional_paths.push(Candidate {
@@ -222,9 +216,10 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
                 }
                 FindAddresses::branching(additional_paths)
             }
-            (Step::All, Value::Sequence(sequence)) => {
+            (Step::All, node) if backend::sequence_len(node).is_some() => {
+                let len = backend::sequence_len(node).unwrap_or_default();
                 let mut additional_paths = Vec::new();
-                for point in 0..sequence.len() {
+                for point in 0..len {
                     additional_paths.push(Candidate {
                         starting_point: current_address.extend(point),
                         next_step: following_step,
@@ -249,8 +244,8 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
                     )
                 }
             }
-            (Step::Filter(Some(field), predicate), Value::Mapping(mapping)) => {
-                let Some(value_to_check) = mapping.get(field) else {
+            (Step::Filter(Some(field), predicate), node) => {
+                let Some(value_to_check) = backend::field(node, field) else {
                     break 'match_block FindAddresses::nothing();
                 };
 

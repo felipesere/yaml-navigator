@@ -5,13 +5,30 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use address::{find_more_addresses, Address};
-use serde::de::DeserializeOwned;
-use serde_yaml::Value;
 
 use crate::address::LocationFragment;
 
 mod address;
+
+#[cfg(feature = "saphyr")]
+mod saphyr_backend;
+#[cfg(feature = "serde")]
+mod serde_backend;
+
+#[cfg(feature = "saphyr")]
+use saphyr_backend as backend;
+#[cfg(feature = "serde")]
+use serde_backend as backend;
+
+/// The YAML node type of the enabled backend.
+pub use backend::Value;
 pub use gat_lending_iterator::LendingIterator;
+
+#[cfg(all(feature = "serde", feature = "saphyr"))]
+compile_error!("features `serde` and `saphyr` are mutually exclusive");
+
+#[cfg(not(any(feature = "serde", feature = "saphyr")))]
+compile_error!("enable either the `serde` or `saphyr` feature");
 
 #[macro_export]
 macro_rules! step {
@@ -111,9 +128,8 @@ impl Query {
     }
 }
 
-/// TODO: There is no query Step that matches on a Value other than `Filter`
-/// TODO: Consider if its worth it marking some nodes as "terminal", meaning there
-/// can't be any steps after it?
+pub(crate) type FilterFn = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
+
 /// Steps that can be taken in a query
 #[derive(Clone)]
 pub enum Step {
@@ -196,10 +212,7 @@ pub enum Step {
     Branch(Vec<Query>),
     At(usize),
     All,
-    Filter(
-        Option<String>,
-        Arc<dyn Fn(&serde_yaml::Value) -> bool + Send + Sync>,
-    ),
+    Filter(Option<String>, FilterFn),
     Has(Query),
     Not(Query),
     Range(Range<usize>),
@@ -269,35 +282,6 @@ impl Step {
         Step::Field(value.into())
     }
 
-    pub fn filter<D: DeserializeOwned, F: Fn(D) -> bool + 'static + Send + Sync>(
-        field: impl Into<String>,
-        fun: F,
-    ) -> Step {
-        Step::Filter(
-            Some(field.into()),
-            Arc::new(move |value: &serde_yaml::Value| {
-                let Ok(actual) = serde_yaml::from_value(value.clone()) else {
-                    return false;
-                };
-                fun(actual)
-            }),
-        )
-    }
-
-    pub fn filter_here<D: DeserializeOwned, F: Fn(D) -> bool + 'static + Send + Sync>(
-        fun: F,
-    ) -> Step {
-        Step::Filter(
-            None,
-            Arc::new(move |value: &serde_yaml::Value| {
-                let Ok(actual) = serde_yaml::from_value(value.clone()) else {
-                    return false;
-                };
-                fun(actual)
-            }),
-        )
-    }
-
     pub fn has(query: impl Into<Query>) -> Step {
         Step::Has(query.into())
     }
@@ -328,7 +312,7 @@ impl std::fmt::Debug for Step {
 /// A possible hit that warrants further investigation.
 #[derive(Debug)]
 pub(crate) struct Candidate {
-    /// Where the match started. Deliberatly not an address to not borrow from serde_yaml::Value
+    /// Where the match started. Deliberatly not an address to not borrow from the `Value`
     pub(crate) starting_point: Address,
     /// the next step in the root Query to account for
     next_step: usize,
@@ -352,7 +336,7 @@ pub struct ManyResults<'input, Q> {
 }
 
 /// A bit `Context` that goes along with
-/// the `serde_yaml::Value` that are yielded
+/// the [`Value`]s that are yielded
 /// when iterating over a document.
 #[derive(Debug)]
 pub struct Context {
@@ -420,8 +404,8 @@ fn get_mut<'a>(node: &'a mut Value, adr: &Address) -> Option<&'a mut Value> {
     for fragment in &adr.0 {
         let actual_node = current_node?;
         match fragment {
-            LocationFragment::Field(f) => current_node = actual_node.get_mut(f),
-            LocationFragment::Index(i) => current_node = actual_node.get_mut(i),
+            LocationFragment::Field(f) => current_node = backend::field_mut(actual_node, f),
+            LocationFragment::Index(i) => current_node = backend::index_mut(actual_node, *i),
         }
     }
 
@@ -433,8 +417,8 @@ fn get<'a>(node: &'a Value, adr: &Address) -> Option<&'a Value> {
     for fragment in &adr.0 {
         let actual_node = current_node?;
         match fragment {
-            LocationFragment::Field(f) => current_node = actual_node.get(f),
-            LocationFragment::Index(i) => current_node = actual_node.get(i),
+            LocationFragment::Field(f) => current_node = backend::field(actual_node, f),
+            LocationFragment::Index(i) => current_node = backend::index(actual_node, *i),
         }
     }
 
@@ -519,7 +503,6 @@ pub fn navigate_iter_mut<'input, Q: Borrow<Query>>(
 #[cfg(test)]
 mod tests {
     use gat_lending_iterator::LendingIterator;
-    use serde_yaml::Mapping;
     use std::assert_eq;
 
     use indoc::indoc;
@@ -527,49 +510,60 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "serde")]
-    pub fn parse(input: &str) -> serde_yaml::Value {
+    pub fn parse(input: &str) -> Value {
         serde_yaml::from_str(input).unwrap()
     }
 
     #[cfg(feature = "saphyr")]
-    pub fn parse(input: &str) -> saphyr::YamlOwned {
-        todo!()
+    pub fn parse(input: &str) -> Value {
+        use saphyr::LoadableYamlNode;
+        Value::load_from_str(input).unwrap().remove(0)
     }
 
     #[cfg(feature = "serde")]
-    pub fn dump(input: &serde_yaml::Value) -> String {
+    pub fn dump(input: &Value) -> String {
         serde_yaml::to_string(input).unwrap()
     }
 
     #[cfg(feature = "saphyr")]
-    pub fn dump(input: &saphyr::YamlOwned) -> String {
-        todo!()
+    pub fn dump(input: &Value) -> String {
+        let mut out = String::new();
+        saphyr::YamlEmitter::new(&mut out)
+            .dump(&saphyr::Yaml::from(input))
+            .unwrap();
+        let mut out = out.strip_prefix("---\n").unwrap_or(&out).to_string();
+        out.push('\n');
+        out
     }
 
     #[cfg(feature = "serde")]
-    pub fn mapping<I: IntoIterator<Item = (Value, Value)>>(vals: I) -> serde_yaml::Value {
-        let mapping = serde_yaml::Mapping::from_iter(vals);
-
-        serde_yaml::Value::Mapping(mapping)
+    fn string(raw: &str) -> Value {
+        Value::from(raw)
     }
 
     #[cfg(feature = "saphyr")]
-    pub fn mapping<K: std::hash::Hash + Eq, V, I: IntoIterator<Item = (K, V)>>(
-        vals: I,
-    ) -> saphyr::YamlOwned {
-        let mapping = saphyr::Mapping::from_iter(vals);
-
-        saphyr::YamlOwned::Mapping(mapping)
+    fn string(raw: &str) -> Value {
+        Value::Value(saphyr::ScalarOwned::String(raw.to_string()))
     }
 
     #[cfg(feature = "serde")]
-    pub fn value(input: &impl Into<serde_yaml::Value>) -> serde_yaml::Value {
-        input.into()
+    fn num(raw: i64) -> Value {
+        Value::from(raw)
     }
 
     #[cfg(feature = "saphyr")]
-    pub fn value(input: &str) -> saphyr::YamlOwned {
-        todo!()
+    fn num(raw: i64) -> Value {
+        Value::Value(saphyr::ScalarOwned::Integer(raw))
+    }
+
+    #[cfg(feature = "serde")]
+    pub fn mapping<'a, I: IntoIterator<Item = (&'a str, Value)>>(vals: I) -> Value {
+        Value::Mapping(vals.into_iter().map(|(k, v)| (string(k), v)).collect())
+    }
+
+    #[cfg(feature = "saphyr")]
+    pub fn mapping<'a, I: IntoIterator<Item = (&'a str, Value)>>(vals: I) -> Value {
+        Value::Mapping(vals.into_iter().map(|(k, v)| (string(k), v)).collect())
     }
 
     #[test]
@@ -602,7 +596,7 @@ mod tests {
         let first_persons_name = query!["people", 0, "name",];
 
         let (ctx, felipe) = navigate_iter(&yaml, &first_persons_name).next().unwrap();
-        assert_eq!(felipe, &Value::String("Felipe".into()));
+        assert_eq!(felipe, &string("Felipe"));
         assert_eq!(&ctx.path.as_jq(), ".people[0].name");
 
         let yoga = query!("people", "*", "sports", 1,);
@@ -612,10 +606,7 @@ mod tests {
             .collect();
         assert_eq!(
             yoga,
-            vec![(
-                ".people[1].sports[1]".to_string(),
-                &Value::String("yoga".to_string())
-            )]
+            vec![(".people[1].sports[1]".to_string(), &string("yoga"))]
         );
     }
 
@@ -678,7 +669,7 @@ mod tests {
         let (_, felipe) = navigate_iter(&yaml, &names_of_people_aged_over_31)
             .next()
             .unwrap();
-        assert_eq!(felipe, &Value::String("Felipe".into()));
+        assert_eq!(felipe, &string("Felipe"));
     }
 
     #[test]
@@ -781,10 +772,7 @@ mod tests {
 
         assert_eq!(
             names,
-            vec![(
-                ".people[0].name".to_string(),
-                &Value::String("Felipe".into())
-            )]
+            vec![(".people[0].name".to_string(), &string("Felipe"))]
         );
     }
 
@@ -811,10 +799,7 @@ mod tests {
 
         assert_eq!(
             found,
-            vec![(
-                ".people[2].name".to_string(),
-                &Value::String("Charlotte".into())
-            )]
+            vec![(".people[2].name".to_string(), &string("Charlotte"))]
         );
     }
 
@@ -869,19 +854,19 @@ mod tests {
         let found: Vec<_> = navigate_iter(&yaml, &dot_key)
             .map(|(_ctx, val)| val)
             .collect();
-        assert_eq!(found, vec![&Value::String("value".into())]);
+        assert_eq!(found, vec![&string("value")]);
 
         {
             let mut iter = navigate_iter_mut(&mut yaml, &dot_key);
             while let Some((_ctx, val)) = iter.next() {
-                *val = Value::from("changed");
+                *val = string("changed");
             }
         }
 
         let after: Vec<_> = navigate_iter(&yaml, &dot_key)
             .map(|(_ctx, val)| val)
             .collect();
-        assert_eq!(after, vec![&Value::String("changed".into())]);
+        assert_eq!(after, vec![&string("changed")]);
     }
 
     #[test]
@@ -918,6 +903,11 @@ mod tests {
 
     #[test]
     fn filtering_a_whole_node_rather_than_one_of_its_fields() {
+        #[derive(serde::Deserialize)]
+        struct Person {
+            age: u64,
+        }
+
         let raw = indoc! {r#"
             people:
                 - name: Felipe
@@ -929,21 +919,17 @@ mod tests {
 
         // a `where!` without a field asks about the node we are standing on,
         // and that node can be a mapping...
-        let grown_ups = query![
-            "people",
-            "*",
-            r#where!(|person: Mapping| person
-                .get("age")
-                .and_then(|age| age.as_u64())
-                .is_some_and(|age| age > 30))
-        ];
+        let grown_ups = query!["people", "*", r#where!(|person: Person| person.age > 30)];
         let grown_ups: Vec<_> = navigate_iter(&yaml, &grown_ups)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
         assert_eq!(grown_ups, vec![".people[0]"]);
 
         // ...or a sequence
-        let a_crowd = query!["people", r#where!(|people: Vec<Value>| people.len() > 1)];
+        let a_crowd = query![
+            "people",
+            r#where!(|people: Vec<serde::de::IgnoredAny>| people.len() > 1)
+        ];
         let a_crowd: Vec<_> = navigate_iter(&yaml, &a_crowd)
             .map(|(ctx, _val)| ctx.path.as_jq())
             .collect();
@@ -1012,10 +998,7 @@ mod tests {
 
         assert_eq!(
             tennis,
-            vec![(
-                ".people[0].hobbies[0]".to_string(),
-                &Value::String("tennis".into())
-            )]
+            vec![(".people[0].hobbies[0]".to_string(), &string("tennis"))]
         );
     }
 
@@ -1093,10 +1076,7 @@ mod tests {
 
         assert_eq!(
             names,
-            vec![(
-                ".people[0].name".to_string(),
-                &Value::String("Felipe".into())
-            )]
+            vec![(".people[0].name".to_string(), &string("Felipe"))]
         );
     }
 
@@ -1144,7 +1124,7 @@ mod tests {
             navigate_iter(&yaml, &age_of_people_living_on_foo_street_playing_tennis)
                 .map(|(_ctx, v)| v)
                 .collect();
-        assert_eq!(felipe, vec![&32.into()]);
+        assert_eq!(felipe, vec![&num(32)]);
     }
 
     #[test]
@@ -1191,7 +1171,7 @@ mod tests {
         let both: Vec<_> = navigate_iter(&yaml, &computer_or_swimming)
             .map(|(_ctx, v)| v)
             .collect();
-        assert_eq!(both, vec![&31.into(), &32.into(),]);
+        assert_eq!(both, vec![&num(32), &num(31),]);
     }
 
     #[test]
@@ -1232,13 +1212,13 @@ mod tests {
             let mut iter = navigate_iter_mut(&mut yaml, &felipes_name);
 
             while let Some((_, name)) = iter.next() {
-                *name = "epileF".into();
+                *name = string("epileF");
             }
         }
 
-        let modified = dump(&yaml);
-
-        expect_test::expect![[r#"
+        // compare documents rather than text: each backend
+        // has its own opinion on how to indent sequences
+        let expected = parse(indoc! {r#"
             people:
             - name: epileF
               surname: Sere
@@ -1260,8 +1240,8 @@ mod tests {
               sports:
               - swimming
               - yoga
-        "#]]
-        .assert_eq(&modified);
+        "#});
+        assert_eq!(yaml, expected);
 
         let hobbies_and_sport = query!["people", "*", branch!["hobbies", "sports"], "*"];
 
@@ -1271,13 +1251,13 @@ mod tests {
         {
             let mut iter = navigate_iter_mut(&mut yaml, &hobbies_and_sport);
             while let Some((_ctx, hobby_or_sport)) = iter.next() {
-                *hobby_or_sport = "F1".into();
+                *hobby_or_sport = string("F1");
             }
         }
 
-        let modified = dump(&yaml);
-
-        expect_test::expect![[r#"
+        // compare documents rather than text: each backend
+        // has its own opinion on how to indent sequences
+        let expected = parse(indoc! {r#"
             people:
             - name: epileF
               surname: Sere
@@ -1299,8 +1279,8 @@ mod tests {
               sports:
               - F1
               - F1
-        "#]]
-        .assert_eq(&modified);
+        "#});
+        assert_eq!(yaml, expected);
     }
 
     #[test]
@@ -1337,7 +1317,7 @@ mod tests {
             let mut iter = navigate_iter_mut(&mut yaml, &annotations_everywhere);
             while let Some((_ctx, annotations)) = iter.next() {
                 if let Some(m) = annotations.as_mapping_mut() {
-                    m.insert("new".into(), 100.into());
+                    m.insert(string("new"), num(100));
                 };
             }
         }
@@ -1410,7 +1390,7 @@ mod tests {
             labels[0],
             (
                 ".metadata.labels".to_string(),
-                &mapping([("alpha".into(), 1.into(),)]),
+                &mapping([("alpha", num(1))]),
             )
         );
     }

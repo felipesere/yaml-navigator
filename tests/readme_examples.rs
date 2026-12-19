@@ -1,4 +1,5 @@
 //! Scratch verification of every example that goes into the README.
+#![cfg(feature = "serde")]
 use serde_yaml::{Mapping, Value};
 use yaml_navigator::{
     and, branch, has, navigate_iter, navigate_iter_mut, not, or, query, r#where, LendingIterator,
