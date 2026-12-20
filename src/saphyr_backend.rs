@@ -1,8 +1,12 @@
 //! The `saphyr` backend: everything that knows about `saphyr::YamlOwned`.
 use std::sync::Arc;
 
-use saphyr::{Yaml, YamlEmitter};
-use serde::de::DeserializeOwned;
+use saphyr::{ScalarOwned, YamlOwned};
+use serde::de::{
+    self,
+    value::{MapAccessDeserializer, MapDeserializer, SeqDeserializer},
+    DeserializeOwned, IntoDeserializer, Visitor,
+};
 
 use crate::Step;
 
@@ -38,13 +42,95 @@ pub(crate) fn sequence_len(node: &Value) -> Option<usize> {
     node.as_sequence().map(Vec::len)
 }
 
-/// `serde-saphyr` only deserializes from text, so round-trip the node through the emitter.
 fn deserialize<D: DeserializeOwned>(value: &Value) -> Option<D> {
-    let mut yaml_str = String::new();
-    YamlEmitter::new(&mut yaml_str)
-        .dump(&Yaml::from(value))
-        .ok()?;
-    serde_saphyr::from_str(&yaml_str).ok()
+    D::deserialize(Node(value)).ok()
+}
+
+/// Deserializes straight from a parsed node, without going through text.
+struct Node<'a>(&'a YamlOwned);
+
+impl<'de> de::Deserializer<'de> for Node<'de> {
+    type Error = de::value::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            YamlOwned::Value(ScalarOwned::Null) => visitor.visit_unit(),
+            YamlOwned::Value(ScalarOwned::Boolean(b)) => visitor.visit_bool(*b),
+            YamlOwned::Value(ScalarOwned::Integer(i)) => visitor.visit_i64(*i),
+            YamlOwned::Value(ScalarOwned::FloatingPoint(f)) => visitor.visit_f64(f.into_inner()),
+            YamlOwned::Value(ScalarOwned::String(s)) => visitor.visit_borrowed_str(s),
+            // a scalar whose type has not been resolved yet
+            YamlOwned::Representation(s, _, _) => visitor.visit_borrowed_str(s),
+            YamlOwned::Sequence(seq) => {
+                let mut access = SeqDeserializer::new(seq.iter().map(Node));
+                let value = visitor.visit_seq(&mut access)?;
+                access.end()?;
+                Ok(value)
+            }
+            YamlOwned::Mapping(map) => {
+                let mut access = MapDeserializer::new(map.iter().map(|(k, v)| (Node(k), Node(v))));
+                let value = visitor.visit_map(&mut access)?;
+                access.end()?;
+                Ok(value)
+            }
+            YamlOwned::Tagged(_, inner) => Node(inner).deserialize_any(visitor),
+            YamlOwned::Alias(_) | YamlOwned::BadValue => {
+                Err(de::Error::custom("unsupported YAML node"))
+            }
+        }
+    }
+
+    /// `~` is `None`, anything else is `Some(..)`
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            YamlOwned::Value(ScalarOwned::Null) => visitor.visit_none(),
+            _ => visitor.visit_some(self),
+        }
+    }
+
+    /// Either a bare string for a unit variant, or `{ Variant: data }`
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            YamlOwned::Value(ScalarOwned::String(s)) => {
+                visitor.visit_enum(s.as_str().into_deserializer())
+            }
+            YamlOwned::Mapping(map) if map.len() == 1 => {
+                let (k, v) = map.iter().next().expect("checked the length");
+                visitor.visit_enum(MapAccessDeserializer::new(MapDeserializer::new(
+                    std::iter::once((Node(k), Node(v))),
+                )))
+            }
+            _ => Err(de::Error::custom("expected an enum")),
+        }
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf unit unit_struct seq tuple tuple_struct map struct
+        identifier ignored_any
+    }
+}
+
+/// Lets `SeqDeserializer` and `MapDeserializer` hand out a `Node` for each child.
+impl<'de> IntoDeserializer<'de, de::value::Error> for Node<'de> {
+    type Deserializer = Self;
+
+    fn into_deserializer(self) -> Self {
+        self
+    }
 }
 
 impl Step {
