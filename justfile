@@ -1,3 +1,3 @@
 test:
-  cargo t -F serde
-  cargo t -F saphyr
+  cargo t --no-default-features -F serde
+  cargo t --no-default-features -F saphyr

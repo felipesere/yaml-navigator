@@ -10,7 +10,7 @@ edition = "2021"
 license = "MIT"
 
 [features]
-default = []
+default = ["saphyr"]
 serde = ["dep:serde_yaml"]
 saphyr = ["dep:saphyr"]
 
