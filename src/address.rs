@@ -6,7 +6,7 @@ use crate::backend::{self, Value};
 use crate::{get, Candidate, Query, SearchKind, Step};
 
 #[derive(Clone, Default, Debug)]
-pub(crate) struct Address(pub(crate) Vec<LocationFragment>);
+pub struct Address(pub(crate) Vec<LocationFragment>);
 
 impl std::fmt::Display for Address {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -60,10 +60,16 @@ impl Address {
         this
     }
 
-    pub(crate) fn append(&self, mut relative_address: Address) -> Address {
+    pub(crate) fn append(&self, relative_address: &Address) -> Address {
         let mut this = self.clone();
-        this.0.append(&mut relative_address.0);
+        let other = &mut relative_address.clone();
+
+        this.0.append(&mut other.0);
         this
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &LocationFragment> {
+        self.0.iter()
     }
 }
 
@@ -103,6 +109,25 @@ fn matching_addresses(root_node: &Value, query: &Query) -> Vec<Address> {
     addresses
 }
 
+fn missing_addresses(root_node: &Value, query: &Query) -> Vec<Address> {
+    let mut candidates = VecDeque::from_iter([Candidate {
+        starting_point: Address::default(),
+        next_step: 0,
+        search_kind: crate::SearchKind::default(),
+    }]);
+    let mut addresses = Vec::new();
+
+    while let Some(path_to_explore) = candidates.pop_front() {
+        let found = find_more_addresses(path_to_explore, query, root_node);
+        if let Some(address) = found.hit {
+            addresses.push(address);
+        }
+        candidates.extend(found.branching);
+    }
+
+    addresses
+}
+
 /// The outcome of advancing the the query
 #[derive(Debug)]
 pub(crate) struct FindAddresses {
@@ -110,6 +135,8 @@ pub(crate) struct FindAddresses {
     pub(crate) hit: Option<Address>,
     /// multiple viable candidates were found
     pub(crate) branching: Vec<Candidate>,
+    /// when working with `ensure![...]`, this signals that a chunk of a query is missing
+    pub(crate) requires_creation: Option<(Address, Address)>,
 }
 
 impl FindAddresses {
@@ -117,6 +144,7 @@ impl FindAddresses {
         FindAddresses {
             hit: Some(address),
             branching: Vec::default(),
+            requires_creation: None,
         }
     }
 
@@ -124,6 +152,7 @@ impl FindAddresses {
         FindAddresses {
             hit: None,
             branching: Vec::default(),
+            requires_creation: None,
         }
     }
 
@@ -131,6 +160,15 @@ impl FindAddresses {
         FindAddresses {
             hit: None,
             branching: candidates,
+            requires_creation: None,
+        }
+    }
+
+    fn requries_creation(existing: Address, missing: Address) -> FindAddresses {
+        FindAddresses {
+            hit: None,
+            branching: Vec::default(),
+            requires_creation: Some((existing, missing)),
         }
     }
 }
@@ -334,7 +372,7 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
                 for sub_query in sub_queries {
                     for relative_address in matching_addresses(value, sub_query) {
                         additional_paths.push(Candidate {
-                            starting_point: current_address.append(relative_address),
+                            starting_point: current_address.append(&relative_address),
                             next_step: following_step,
                             search_kind: crate::SearchKind::default(),
                         })
@@ -350,6 +388,21 @@ pub(crate) fn find_more_addresses(path: Candidate, query: &Query, root: &Value) 
                     next_step: following_step,
                     search_kind: crate::SearchKind::Recursive,
                 }])
+            }
+            (Step::Ensure(sub_query), value) => {
+                let matches = matching_addresses(value, sub_query);
+                let any_match = matches_any(value, sub_query);
+
+                if !any_match {
+                    FindAddresses::requries_creation(
+                        current_address,
+                        sub_query
+                            .try_as_address()
+                            .expect("The query could not be cleanly converted to a path!"),
+                    )
+                } else {
+                    FindAddresses::hit(current_address)
+                }
             }
             _ => FindAddresses::nothing(),
         }

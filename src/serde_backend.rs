@@ -15,6 +15,19 @@ pub(crate) fn field_mut<'a>(node: &'a mut Value, f: &str) -> Option<&'a mut Valu
     node.as_mapping_mut()?.get_mut(f)
 }
 
+/// Like `field_mut`, but adds `f` (as `null`) if it is missing.
+/// A `null` node is turned into an empty mapping first. Any other non-mapping gives `None`.
+pub(crate) fn field_or_insert_mut<'a>(node: &'a mut Value, f: &str) -> Option<&'a mut Value> {
+    if node.is_null() {
+        *node = Value::Mapping(serde_yaml::Mapping::new());
+    }
+    Some(
+        node.as_mapping_mut()?
+            .entry(Value::from(f))
+            .or_insert(Value::Null),
+    )
+}
+
 pub(crate) fn index(node: &Value, idx: usize) -> Option<&Value> {
     node.as_sequence()?.get(idx)
 }

@@ -20,6 +20,21 @@ pub(crate) fn field_mut<'a>(node: &'a mut Value, f: &str) -> Option<&'a mut Valu
     node.as_mapping_get_mut(f)
 }
 
+/// Like `field_mut`, but adds `f` (as `null`) if it is missing.
+/// A `null` node is turned into an empty mapping first. Any other non-mapping gives `None`.
+pub(crate) fn field_or_insert_mut<'a>(node: &'a mut Value, f: &str) -> Option<&'a mut Value> {
+    if node.is_null() {
+        *node = YamlOwned::Mapping(saphyr::MappingOwned::new());
+    }
+    let YamlOwned::Mapping(map) = node else {
+        return None;
+    };
+    Some(
+        map.entry(YamlOwned::Value(ScalarOwned::String(f.to_string())))
+            .or_insert(YamlOwned::Value(ScalarOwned::Null)),
+    )
+}
+
 pub(crate) fn index(node: &Value, idx: usize) -> Option<&Value> {
     node.as_sequence_get(idx)
 }

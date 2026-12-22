@@ -114,7 +114,7 @@ fn set_overwrites_an_existing_value() {
     let query = query!["metadata", ensure!["name"]];
 
     let paths = each_hit(&mut yaml, &query, |mut hit| {
-        assert_eq!(hit.value_mut().map(|v| v.clone()), Some(string("web")));
+        assert!(hit.value_mut().is_some_and(|v| v == &string("web")));
         hit.set(string("api"));
     });
 
@@ -386,7 +386,10 @@ fn delete_removes_a_mapping_entry_and_returns_it() {
     each_hit(&mut yaml, &query, |hit| removed.push(hit.delete()));
 
     assert_eq!(removed, vec![Some(string("web"))]);
-    assert_eq!(yaml, parse(&DOC.replace("  name: web\n  labels", "  labels")));
+    assert_eq!(
+        yaml,
+        parse(&DOC.replace("  name: web\n  labels", "  labels"))
+    );
 }
 
 #[test]
@@ -424,14 +427,7 @@ fn delete_leaves_an_emptied_parent_in_place() {
 #[test]
 fn delete_through_a_sequence_removes_keys_not_elements() {
     let mut yaml = parse(DOC);
-    let query = query![
-        "spec",
-        "template",
-        "spec",
-        "containers",
-        "*",
-        "resources"
-    ];
+    let query = query!["spec", "template", "spec", "containers", "*", "resources"];
 
     each_hit(&mut yaml, &query, |hit| {
         hit.delete();
@@ -457,7 +453,10 @@ fn delete_several_keys_from_the_same_mapping() {
 
     assert_eq!(
         yaml,
-        parse(&DOC.replace("metadata:\n  name: web\n  labels:\n    app: web\nspec:", "metadata: {}\nspec:"))
+        parse(&DOC.replace(
+            "metadata:\n  name: web\n  labels:\n    app: web\nspec:",
+            "metadata: {}\nspec:"
+        ))
     );
 }
 

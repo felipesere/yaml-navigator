@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 use std::borrow::Borrow;
 use std::collections::VecDeque;
+use std::fmt::Debug;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -66,6 +67,18 @@ macro_rules! query {
 }
 
 #[macro_export]
+macro_rules! ensure {
+    ($($a:expr $(,)?)+) => {{
+        let mut steps: Vec<$crate::Step> = Vec::new();
+        $(
+            steps.push($crate::Step::from($a));
+        )+
+
+        $crate::Step::Ensure(Query::from(steps))
+    }};
+}
+
+#[macro_export]
 macro_rules! r#where {
     ($field:literal => $body:expr) => {{
         $crate::Step::filter($field, $body)
@@ -125,6 +138,18 @@ impl Query {
     #[doc(hidden)]
     pub fn steps(&self) -> &[Step] {
         &self.steps
+    }
+
+    pub fn try_as_address(&self) -> Option<Address> {
+        let mut a = Address::default();
+        for s in &*self.steps {
+            match s {
+                Step::Field(x) => a.0.push(LocationFragment::Field(x.clone())),
+                Step::At(x) => a.0.push(LocationFragment::Index(*x)),
+                _ => {}
+            }
+        }
+        Some(a)
     }
 }
 
@@ -216,6 +241,7 @@ pub enum Step {
     Has(Query),
     Not(Query),
     Range(Range<usize>),
+    Ensure(Query),
 }
 
 impl std::fmt::Display for Step {
@@ -305,7 +331,70 @@ impl std::fmt::Debug for Step {
             Self::Has(sub_query) => f.debug_tuple("Has").field(sub_query).finish(),
             Self::Not(sub_query) => f.debug_tuple("Not").field(sub_query).finish(),
             Self::Recursive => write!(f, "Recursive"),
+            Self::Ensure(sub_query) => f.debug_tuple("Ensure").field(sub_query).finish(),
         }
+    }
+}
+
+pub struct Hit<'a> {
+    root: &'a mut Value,
+    path: Address,
+    // The chunk of the query that we still need to create
+    missing_address_chunk: Option<Address>,
+}
+
+impl Hit<'_> {
+    pub fn path(&self) -> Path {
+        let adr = if let Some(missing) = &self.missing_address_chunk {
+            self.path.append(missing)
+        } else {
+            self.path.clone()
+        };
+        adr.into()
+    }
+
+    // None if the path does not exist in the document
+    pub fn value_mut(&mut self) -> Option<&mut Value> {
+        let root = &self.root;
+        let adr = if let Some(missing) = &self.missing_address_chunk {
+            &self.path.append(missing)
+        } else {
+            &self.path
+        };
+        get_mut(self.root, adr)
+    }
+
+    // overwrite, or create the path and then write
+    pub fn set(&mut self, value: Value) -> &mut Value {
+        let missing = self.missing_address_chunk.take().unwrap_or_default();
+
+        // The part before `ensure![..]` existed when this hit was found.
+        let mut node = get_mut(self.root, &self.path)
+            .expect("the existing part of a hit's path is in the document");
+
+        // Walk the missing part, adding an empty slot for each fragment that is not there yet.
+        // When nothing is missing this is a no-op and `set` simply overwrites.
+        for fragment in missing.iter() {
+            node = match fragment {
+                LocationFragment::Field(f) => backend::field_or_insert_mut(node, f.as_str()),
+                LocationFragment::Index(i) => backend::index_mut(node, *i),
+            }
+            .expect("ensure![..] can only create fields inside mappings or nulls");
+        }
+
+        self.path = self.path.append(&missing);
+        *node = value;
+        node
+    }
+
+    // only set if the value did not exist in the first place
+    pub fn or_set(&mut self, value: Value) -> &mut Value {
+        todo!()
+    }
+
+    // Remove the entry from the document
+    pub fn delete(self) -> Option<Value> {
+        todo!()
     }
 }
 
@@ -343,7 +432,7 @@ pub struct Context {
     pub path: Path,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Path(Vec<LocationFragment>);
 
 impl Path {
@@ -497,6 +586,89 @@ pub fn navigate_iter_mut<'input, Q: Borrow<Query>>(
             search_kind: SearchKind::Normal,
         }]),
         found_addresses: VecDeque::default(),
+    }
+}
+
+pub struct ManyHitResults<'input, Q> {
+    candidates: VecDeque<Candidate>,
+    // the addresses here have to be relative to the root
+    addresses: VecDeque<(Address, Option<Address>)>,
+    root_node: &'input mut Value,
+    query: Q,
+}
+
+impl<'input, Q: Borrow<Query> + Debug> gat_lending_iterator::LendingIterator
+    for ManyHitResults<'input, Q>
+{
+    type Item<'a>
+        = Hit<'a>
+    where
+        Self: 'a;
+
+    fn next(&mut self) -> Option<Self::Item<'_>> {
+        while let Some(path_to_explore) = self.candidates.pop_front() {
+            let found = find_more_addresses(path_to_explore, self.query.borrow(), self.root_node);
+            dbg!(&found);
+            self.candidates.extend(found.branching);
+
+            if let Some(address) = found.hit {
+                self.addresses.push_back((address, None));
+            }
+
+            if let Some((address, missing)) = found.requires_creation {
+                self.addresses.push_back((address, Some(missing)));
+            }
+        }
+
+        while let Some((address, ensure_address)) = self.addresses.pop_front() {
+            // Check with a shared borrow first so that the mutable borrow
+            // below only ever flows into the `return`. Handing out the
+            // `&mut` conditionally is what borrowck (pre-polonius) rejects.
+            let addr_to_test = if let Some(other) = &ensure_address {
+                address.append(other)
+            } else {
+                address.clone()
+            };
+
+            if get(self.root_node, &addr_to_test).is_some() {
+                let found_node =
+                    get_mut(self.root_node, &addr_to_test).expect("just checked it is there");
+
+                return Some(Hit {
+                    root: self.root_node,
+                    path: addr_to_test,
+                    missing_address_chunk: None,
+                });
+            }
+
+            if get(self.root_node, &address).is_some() {
+                let found_node =
+                    get_mut(self.root_node, &address).expect("just checked it is there");
+
+                return Some(Hit {
+                    root: self.root_node,
+                    path: address,
+                    missing_address_chunk: ensure_address,
+                });
+            }
+        }
+        None
+    }
+}
+
+pub fn navigate_hits_mut<'input, Q: Borrow<Query>>(
+    input: &'input mut Value,
+    query: Q,
+) -> ManyHitResults<'input, Q> {
+    ManyHitResults {
+        candidates: VecDeque::from_iter([Candidate {
+            starting_point: Address::default(),
+            next_step: 0,
+            search_kind: SearchKind::Normal,
+        }]),
+        addresses: VecDeque::new(),
+        root_node: input,
+        query,
     }
 }
 
